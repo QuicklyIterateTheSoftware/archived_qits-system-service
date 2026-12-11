@@ -433,7 +433,7 @@ names all three options. `qits targets reset-mirror` asks it from the CLI.
 
 - **The owner of a lease is the caller**: its bearer's client id without `<environment>-`, checked
   against `qits.system.targets.tenants.<app>=<TYPE>` (qits-ci CI, qits-workspaces and
-  qits-workspaces-goservice WORKSPACE, qits-projects DESK, qits-agents AGENT, qits-release RELEASE). Anyone else is 403; another type is 403 `SLOT_TYPE_NOT_YOURS`.
+  qits-workspaces-goservice WORKSPACE, qits-projects and qits-projects-goservice DESK, qits-agents AGENT, qits-release RELEASE). Anyone else is 403; another type is 403 `SLOT_TYPE_NOT_YOURS`.
 - **A slot runs only its type's images** (`qits.system.targets.slot-images.<type>`, 400
   `IMAGE_NOT_ALLOWED`), never as root, and never with a policy-owned env key (`HOME`,
   `CLAUDE_CONFIG_DIR`, `BUILDKIT_HOST`; 400 `ENV_KEY_NOT_ALLOWED`).

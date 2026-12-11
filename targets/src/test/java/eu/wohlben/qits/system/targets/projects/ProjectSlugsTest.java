@@ -69,7 +69,12 @@ class ProjectSlugsTest {
   @Test
   void aDeskLeaseOfQitsProjectsBelongsToTheProjectItsOwnerRefNames() {
     assertEquals(QITS, ProjectSlugs.projectOf(lease(SlotType.DESK, "qits-projects", QITS.toString(), null)));
+    assertEquals(
+        QITS,
+        ProjectSlugs.projectOf(lease(SlotType.DESK, "qits-projects-goservice", QITS.toString(), null)));
     assertNull(ProjectSlugs.projectOf(lease(SlotType.DESK, "qits-projects", "not-an-id", null)));
+    assertNull(
+        ProjectSlugs.projectOf(lease(SlotType.DESK, "qits-projects-goservice", "not-an-id", null)));
   }
 
   @Test

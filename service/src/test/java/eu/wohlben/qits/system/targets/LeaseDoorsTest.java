@@ -218,6 +218,24 @@ class LeaseDoorsTest {
   }
 
   /**
+   * qits-3765: the Go projects service is a DESK tenant of its own. Its leases carry its own owner,
+   * not qits-projects', and any other type is not its to lease.
+   */
+  @Test
+  void theGoProjectsServiceLeasesDeskSlotsUnderItsOwnName() {
+    lease("dev-qits-projects-goservice", "DESK", "project-1", DESK_IMAGE, "")
+        .then()
+        .statusCode(201)
+        .body("state", equalTo("QUEUED"))
+        .body("ownerApp", equalTo("qits-projects-goservice"))
+        .body("slotType", equalTo("DESK"));
+    lease("dev-qits-projects-goservice", "CI", "run-1", CI_IMAGE, "")
+        .then()
+        .statusCode(403)
+        .body("code", equalTo("SLOT_TYPE_NOT_YOURS"));
+  }
+
+  /**
    * AGENT (qits-2519) is qits-agents' and no other tenant's: the desk's owner, the other tenants and a
    * stranger asking for one are refused, and qits-agents is granted its lease with the work key
    * {@code agent-<agentId>} — while asking for any other type is not its to do.

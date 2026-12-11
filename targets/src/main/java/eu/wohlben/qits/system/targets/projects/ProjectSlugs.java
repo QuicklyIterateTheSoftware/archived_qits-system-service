@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 
@@ -33,8 +34,8 @@ public class ProjectSlugs {
 
   private static final Logger LOG = Logger.getLogger(ProjectSlugs.class);
 
-  /** The owner that names a DESK lease by its project's id. */
-  static final String DESK_OWNER = "qits-projects";
+  /** The owners that name a DESK lease by its project's id. */
+  static final Set<String> DESK_OWNERS = Set.of("qits-projects", "qits-projects-goservice");
 
   /** The least time between two listing reads caused by an unknown project. */
   static final Duration REFRESH_FLOOR = Duration.ofMinutes(1);
@@ -53,7 +54,9 @@ public class ProjectSlugs {
     if (lease.projectId != null) {
       return lease.projectId;
     }
-    if (lease.slotType == SlotType.DESK && DESK_OWNER.equals(lease.ownerApp)) {
+    if (lease.slotType == SlotType.DESK
+        && lease.ownerApp != null
+        && DESK_OWNERS.contains(lease.ownerApp)) {
       try {
         return lease.ownerRef == null ? null : UUID.fromString(lease.ownerRef);
       } catch (IllegalArgumentException notAnId) {
