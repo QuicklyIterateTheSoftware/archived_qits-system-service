@@ -6,6 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
@@ -33,6 +38,15 @@ class TerminalSessionTest {
 
   private static final int SCROLLBACK = 64 * 1024;
 
+  private static final int SIGINT = 2;
+
+  private static final MethodHandle LIBC_SIGNAL =
+      Linker.nativeLinker()
+          .downcallHandle(
+              Linker.nativeLinker().defaultLookup().find("signal").orElseThrow(),
+              FunctionDescriptor.of(
+                  ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+
   /** Collects everything the session writes; always open. */
   private static final class CapturingSink implements TerminalOutputSink {
     final StringBuilder received = new StringBuilder();
@@ -59,8 +73,7 @@ class TerminalSessionTest {
   private static TerminalSession session(String script, int scrollback, IntConsumer onFinished)
       throws IOException {
     ForeignPty pty = ForeignPty.open(80, 24);
-    Process process =
-        TerminalProcesses.terminalProcess(pty.slavePath(), List.of("sh", "-c", script)).start();
+    Process process = startWithDefaultSigint(pty.slavePath(), List.of("sh", "-c", script));
     return new TerminalSession(
         UUID.randomUUID(),
         new TerminalLaunch.Glances(),
@@ -69,6 +82,33 @@ class TerminalSessionTest {
         pty,
         scrollback,
         onFinished);
+  }
+
+  /**
+   * Spawns the test shell with {@code SIGINT} reset to {@code SIG_DFL}. A non-interactive runner
+   * (such as a backgrounded step in {@code qits-release}) hands the test JVM {@code SIG_IGN} for
+   * {@code SIGINT}, and POSIX {@code sh} refuses to trap a signal that was ignored on entry —
+   * causing {@code ^C} to go unheard until {@code SIGTERM}. Restoring the previous disposition in
+   * {@code finally} keeps the JVM's own signal handling untouched.
+   */
+  private static Process startWithDefaultSigint(String slavePath, List<String> argv)
+      throws IOException {
+    ProcessBuilder builder = TerminalProcesses.terminalProcess(slavePath, argv);
+    MemorySegment previous;
+    try {
+      previous = (MemorySegment) LIBC_SIGNAL.invokeExact(SIGINT, MemorySegment.NULL);
+    } catch (Throwable t) {
+      throw new IOException("signal(SIGINT, SIG_DFL) failed", t);
+    }
+    try {
+      return builder.start();
+    } finally {
+      try {
+        MemorySegment ignored = (MemorySegment) LIBC_SIGNAL.invokeExact(SIGINT, previous);
+      } catch (Throwable ignored) {
+        // Best-effort restore in test teardown.
+      }
+    }
   }
 
   private static void awaitContains(CapturingSink sink, String needle) throws Exception {
