@@ -136,7 +136,7 @@
              published it, and every ack with nodeMirror on names that image unless a deployment
              overrides qits.system.targets.node-mirror-image. A first adoption, so this pin was set by
              hand; qits-maintenance moves it from here on, never by hand. -->
-        <qits.mirror-node-image.version>2026.1211.121700</qits.mirror-node-image.version>
+        <qits.mirror-node-image.version>2026.1212.165437</qits.mirror-node-image.version>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
@@ -174,7 +174,7 @@
         <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.134647</qits.platform-access-monorepo-pacts-qits-system-service.version>
         <qits.ci-service-pacts-qits-system-service.version>2026.1205.221140</qits.ci-service-pacts-qits-system-service.version>
         <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1212.103953</qits.system-runner-daemon-pacts-qits-system-service.version>
-        <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1209.161527</qits.workspaces-goservice-pacts-qits-system-service.version>
+        <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1212.172847</qits.workspaces-goservice-pacts-qits-system-service.version>
         <qits.projects-goservice-pacts-qits-system-service.version>2026.1208.102232</qits.projects-goservice-pacts-qits-system-service.version>
         <qits.release-service-pacts-qits-system-service.version>2026.1211.153933</qits.release-service-pacts-qits-system-service.version>
 
