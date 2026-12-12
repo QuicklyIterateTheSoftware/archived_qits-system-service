@@ -119,11 +119,11 @@
              to. One version for both: they are released together from qits-runner-javalib. -->
         <qits.eventstream.version>2026.1210.200248</qits.eventstream.version>
         <qits.db-core.version>2026.1107.191249</qits.db-core.version>
-        <qits.runner.version>2026.1211.121611</qits.runner.version>
+        <qits.runner.version>2026.1212.102417</qits.runner.version>
         <!-- The qits-system-runner's own frames (qits-1481): SystemRunnerProtocol, SystemRunnerCodec
              and SystemRunnerBinary, whose VERSION is the runner image every target is pinned to.
              Published by qits-system-runner-daemon. -->
-        <qits.system-runner-protocol.version>2026.1211.190541</qits.system-runner-protocol.version>
+        <qits.system-runner-protocol.version>2026.1212.103953</qits.system-runner-protocol.version>
         <!-- THE LOGIN PROBE'S LAST-RESORT IMAGE (qits-1593): qits-workspace-daemon-protocol's
              WorkspaceImage carries the `qits/workspace` tag of the release that published it, so a
              brand-new target with no WORKSPACE or DESK lease yet can still be probed and sign in,
@@ -165,7 +165,7 @@
              qits jar, so qits-maintenance bumps it when the consumer releases a changed pact (its
              PomParser reads pins regardless of scope, and records this property as the line to
              edit). Named like every pact pin on the estate: the artifactId without its `qits-`. -->
-        <qits.landing-app-pacts-qits-system-service.version>2026.1211.205201</qits.landing-app-pacts-qits-system-service.version>
+        <qits.landing-app-pacts-qits-system-service.version>2026.1212.93112</qits.landing-app-pacts-qits-system-service.version>
         <qits.maintenance-service-pacts-qits-system-service.version>2026.1212.92420</qits.maintenance-service-pacts-qits-system-service.version>
         <qits.projects-service-pacts-qits-system-service.version>2026.1207.35144</qits.projects-service-pacts-qits-system-service.version>
         <qits.bootstrap-cli-pacts-qits-system-service.version>2026.1205.160033</qits.bootstrap-cli-pacts-qits-system-service.version>
@@ -173,7 +173,7 @@
         <qits.agents-service-pacts-qits-system-service.version>2026.1207.152427</qits.agents-service-pacts-qits-system-service.version>
         <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.134647</qits.platform-access-monorepo-pacts-qits-system-service.version>
         <qits.ci-service-pacts-qits-system-service.version>2026.1205.221140</qits.ci-service-pacts-qits-system-service.version>
-        <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1211.123449</qits.system-runner-daemon-pacts-qits-system-service.version>
+        <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1212.103953</qits.system-runner-daemon-pacts-qits-system-service.version>
         <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1209.161527</qits.workspaces-goservice-pacts-qits-system-service.version>
         <qits.projects-goservice-pacts-qits-system-service.version>2026.1208.102232</qits.projects-goservice-pacts-qits-system-service.version>
         <qits.release-service-pacts-qits-system-service.version>2026.1211.153933</qits.release-service-pacts-qits-system-service.version>
