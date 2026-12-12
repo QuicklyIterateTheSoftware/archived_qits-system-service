@@ -155,7 +155,7 @@
              shared golden-master reader from qits-integrations-quarkus, and the recorded answers of
              the one provider this service calls, qits-idp (OIDC discovery and JWKS). Exact pins. -->
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
-        <qits.idp-golden-masters.version>2026.1209.123506</qits.idp-golden-masters.version>
+        <qits.idp-golden-masters.version>2026.1211.202737</qits.idp-golden-masters.version>
         <!-- qits-projects' recorded answers, for contracts/ProjectsConsumerPactTest (qits-2907). -->
         <qits.projects-golden-masters.version>2026.1209.200940</qits.projects-golden-masters.version>
         <!-- The provider half: each consumer's pact, published as a jar holding
@@ -165,18 +165,18 @@
              qits jar, so qits-maintenance bumps it when the consumer releases a changed pact (its
              PomParser reads pins regardless of scope, and records this property as the line to
              edit). Named like every pact pin on the estate: the artifactId without its `qits-`. -->
-        <qits.landing-app-pacts-qits-system-service.version>2026.1209.204355</qits.landing-app-pacts-qits-system-service.version>
-        <qits.maintenance-service-pacts-qits-system-service.version>2026.1124.31628</qits.maintenance-service-pacts-qits-system-service.version>
+        <qits.landing-app-pacts-qits-system-service.version>2026.1211.205201</qits.landing-app-pacts-qits-system-service.version>
+        <qits.maintenance-service-pacts-qits-system-service.version>2026.1212.92420</qits.maintenance-service-pacts-qits-system-service.version>
         <qits.projects-service-pacts-qits-system-service.version>2026.1207.35144</qits.projects-service-pacts-qits-system-service.version>
         <qits.bootstrap-cli-pacts-qits-system-service.version>2026.1205.160033</qits.bootstrap-cli-pacts-qits-system-service.version>
         <qits.network-access-service-pacts-qits-system-service.version>2026.1110.181120</qits.network-access-service-pacts-qits-system-service.version>
         <qits.agents-service-pacts-qits-system-service.version>2026.1207.152427</qits.agents-service-pacts-qits-system-service.version>
-        <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.101833</qits.platform-access-monorepo-pacts-qits-system-service.version>
+        <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.134647</qits.platform-access-monorepo-pacts-qits-system-service.version>
         <qits.ci-service-pacts-qits-system-service.version>2026.1205.221140</qits.ci-service-pacts-qits-system-service.version>
-        <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1211.102614</qits.system-runner-daemon-pacts-qits-system-service.version>
+        <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1211.123449</qits.system-runner-daemon-pacts-qits-system-service.version>
         <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1209.161527</qits.workspaces-goservice-pacts-qits-system-service.version>
         <qits.projects-goservice-pacts-qits-system-service.version>2026.1208.102232</qits.projects-goservice-pacts-qits-system-service.version>
-        <qits.release-service-pacts-qits-system-service.version>2026.1210.123445</qits.release-service-pacts-qits-system-service.version>
+        <qits.release-service-pacts-qits-system-service.version>2026.1211.153933</qits.release-service-pacts-qits-system-service.version>
 
         <compiler-plugin.version>3.15.0</compiler-plugin.version>
         <surefire-plugin.version>3.5.4</surefire-plugin.version>
