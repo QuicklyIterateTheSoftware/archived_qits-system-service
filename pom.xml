@@ -130,7 +130,7 @@
              rather than reporting UNKNOWN until its first lease. Same pin qits-projects-service
              carries for the refinement image, moved by qits-maintenance on maintenance/dependencies
              like any other internal pin; never by hand. -->
-        <qits.workspace-daemon-protocol.version>2026.1211.101038</qits.workspace-daemon-protocol.version>
+        <qits.workspace-daemon-protocol.version>2026.1213.211859</qits.workspace-daemon-protocol.version>
         <!-- THE NODE MIRROR'S IMAGE (qits-3010): qits-mirror-node-daemon's qits-mirror-node-image
              carries MirrorNodeImage.VERSION, the qits/qits-mirror-node tag of the release that
              published it, and every ack with nodeMirror on names that image unless a deployment
