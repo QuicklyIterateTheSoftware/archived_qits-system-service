@@ -23,6 +23,7 @@ import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.systemrunner.protocol.DockerStatus;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
 import eu.wohlben.qits.systemrunner.protocol.Exec;
+import eu.wohlben.qits.systemrunner.protocol.ExecExited;
 import eu.wohlben.qits.systemrunner.protocol.ExecOp;
 import eu.wohlben.qits.systemrunner.protocol.ExecReport;
 import eu.wohlben.qits.systemrunner.protocol.ExecResult;
@@ -810,5 +811,44 @@ class ReleaseExecTest {
     List<UUID> settled = leases.onTargets().stream().map(Leases.OnTarget::id).toList();
     assertTrue(settled.contains(step), settled.toString());
     assertFalse(settled.contains(preparer), settled.toString());
+  }
+
+  @Test
+  void execExitedPushSettlesCommandImmediatelyWithoutPolling() throws Exception {
+    connect();
+    UUID lease = running(0, "rel-rr-1");
+    CompletableFuture<Response> started = async(() -> start(lease, "{\"argv\":[\"true\"]}"));
+    Exec frame = runner.await(Exec.class, e -> e.op() == ExecOp.START);
+    runner.send(
+        new ExecResult(
+            frame.requestId(),
+            DockerStatus.OK,
+            null,
+            "",
+            null,
+            false,
+            List.of(new ExecReport(frame.execId(), ExecState.RUNNING, null, null, null))));
+    String execId = started.get().then().statusCode(201).extract().path("id");
+
+    runner.send(
+        new ExecExited(
+            lease.toString(),
+            new ExecReport(execId, ExecState.EXITED, 0, false, null)));
+
+    await(
+        () -> {
+          LeaseExec row =
+              QuarkusTransaction.requiringNew()
+                  .call(() -> LeaseExec.findById(UUID.fromString(execId)));
+          return row != null && LeaseExec.EXITED.equals(row.state) && Integer.valueOf(0).equals(row.exitCode);
+        },
+        "exec settled by runner push");
+    // Reading the settled command serves directly from DB without needing a STATES frame.
+    release()
+        .get(LEASES + "/" + lease + "/execs/" + execId)
+        .then()
+        .statusCode(200)
+        .body("state", equalTo("EXITED"))
+        .body("exitCode", equalTo(0));
   }
 }

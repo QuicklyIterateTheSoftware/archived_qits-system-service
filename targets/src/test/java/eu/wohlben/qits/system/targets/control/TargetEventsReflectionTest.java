@@ -11,6 +11,7 @@ import eu.wohlben.qits.eventstream.control.EventFrame;
 import eu.wohlben.qits.system.targets.events.SoftwareReleaseListener.SoftwareReleasePayload;
 import eu.wohlben.qits.system.targets.events.TargetConnectionChanged;
 import eu.wohlben.qits.system.targets.events.TargetDeleted;
+import eu.wohlben.qits.system.targets.events.TargetExecChanged;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
 import eu.wohlben.qits.system.targets.events.TargetLoginChanged;
 import eu.wohlben.qits.system.targets.events.TargetOomKilled;
@@ -46,6 +47,7 @@ class TargetEventsReflectionTest {
     assertEquals(
         Set.of(
             TargetLeaseChanged.class,
+            TargetExecChanged.class,
             TargetLoginChanged.class,
             TargetConnectionChanged.class,
             TargetOomKilled.class,

@@ -27,6 +27,7 @@ import eu.wohlben.qits.system.targets.entity.SlotType;
 import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
 import eu.wohlben.qits.systemrunner.protocol.DockerResult;
+import eu.wohlben.qits.systemrunner.protocol.ExecExited;
 import eu.wohlben.qits.systemrunner.protocol.ExecResult;
 import eu.wohlben.qits.systemrunner.protocol.HealthChecked;
 import eu.wohlben.qits.systemrunner.protocol.Inventory;
@@ -180,6 +181,8 @@ public class TargetRegistry implements TargetPresence {
   @Inject TargetDocker docker;
 
   @Inject TargetExec execs;
+
+  @Inject LeaseCommands commands;
 
   @Inject LoginIssues loginIssues;
 
@@ -703,6 +706,11 @@ public class TargetRegistry implements TargetPresence {
   /** A command's answer (qits-3601), for its asker ({@link TargetExec}). */
   public void onExecResult(Session session, ExecResult result) {
     execs.onResult(session.targetId, result);
+  }
+
+  /** Unsolicited command completion pushed by a runner ({@link LeaseCommands}). */
+  public void onExecExited(Session session, ExecExited exited) {
+    commands.onExecExited(session.targetId, exited);
   }
 
   /** A harness sign-in moved ({@link TargetSignIns}). */

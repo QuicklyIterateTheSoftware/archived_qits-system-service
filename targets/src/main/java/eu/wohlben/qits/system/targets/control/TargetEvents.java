@@ -4,9 +4,11 @@ import eu.wohlben.qits.eventstream.CausationScope;
 import eu.wohlben.qits.eventstream.QitsEvent;
 import eu.wohlben.qits.eventstream.QitsEventBus;
 import eu.wohlben.qits.system.targets.entity.Lease;
+import eu.wohlben.qits.system.targets.entity.LeaseExec;
 import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.system.targets.events.TargetConnectionChanged;
 import eu.wohlben.qits.system.targets.events.TargetDeleted;
+import eu.wohlben.qits.system.targets.events.TargetExecChanged;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
 import eu.wohlben.qits.system.targets.events.TargetLoginChanged;
 import eu.wohlben.qits.system.targets.events.TargetOomKilled;
@@ -87,6 +89,22 @@ public class TargetEvents {
             ? UnaryOperator.identity()
             : event ->
                 ((TargetLeaseChanged) event).withProjectId(projectSlugs.slugOf(project)));
+  }
+
+  /** {@link TargetExecChanged}: a command in a RELEASE lease reached a terminal state. */
+  public void execChanged(Lease lease, LeaseExec exec) {
+    announce(
+        new TargetExecChanged(
+            lease.id.toString(),
+            exec.id.toString(),
+            lease.ownerApp,
+            lease.ownerRef,
+            exec.workKey,
+            exec.state,
+            exec.exitCode,
+            exec.oomKilled,
+            exec.detail,
+            Instant.now()));
   }
 
   /**

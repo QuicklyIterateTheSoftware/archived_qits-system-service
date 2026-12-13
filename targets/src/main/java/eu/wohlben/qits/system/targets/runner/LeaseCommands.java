@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import eu.wohlben.qits.id.Ids;
 import eu.wohlben.qits.system.targets.control.LeaseSpecs;
 import eu.wohlben.qits.system.targets.control.Leases;
+import eu.wohlben.qits.system.targets.control.TargetEvents;
 import eu.wohlben.qits.system.targets.control.TargetRefusal;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseExec;
@@ -13,6 +14,7 @@ import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.SlotType;
 import eu.wohlben.qits.systemrunner.protocol.DockerStatus;
 import eu.wohlben.qits.systemrunner.protocol.Exec;
+import eu.wohlben.qits.systemrunner.protocol.ExecExited;
 import eu.wohlben.qits.systemrunner.protocol.ExecOp;
 import eu.wohlben.qits.systemrunner.protocol.ExecReport;
 import eu.wohlben.qits.systemrunner.protocol.ExecResult;
@@ -89,6 +91,8 @@ public class LeaseCommands {
   @Inject Leases leases;
 
   @Inject TargetExec exec;
+
+  @Inject TargetEvents events;
 
   @Inject eu.wohlben.qits.system.targets.control.TargetsConfig config;
 
@@ -302,7 +306,11 @@ public class LeaseCommands {
       LOG.infof("%s cancelled command %s in lease %s", ownerApp, execId, leaseId);
       for (ExecReport report : answered.result().execs()) {
         if (report.execId().equals(execId.toString())) {
-          return update(execId, r -> apply(r, report, Instant.now()));
+          LeaseExec updated = update(execId, r -> apply(r, report, Instant.now()));
+          if (updated != null && !updated.running()) {
+            events.execChanged(lease, updated);
+          }
+          return updated;
         }
       }
       return find(leaseId, execId);
@@ -380,7 +388,7 @@ public class LeaseCommands {
     }
     Instant now = Instant.now();
     if (lease.state != LeaseState.RUNNING || lease.targetId == null) {
-      settle(running, Map.of(), "its lease is " + lease.state, now);
+      settle(lease, running, Map.of(), "its lease is " + lease.state, now);
       return;
     }
     List<String> ids =
@@ -411,35 +419,87 @@ public class LeaseCommands {
       }
     }
     settle(
+        lease,
         running,
         reports,
         "its runner no longer has it: its container was recreated, or it never started",
         now);
   }
 
+  /**
+   * Unsolicited completion push from a target's runner: settles the row immediately and publishes
+   * {@code TargetExecChanged} so the lease's owner wakes up without waiting for its next poll.
+   */
+  public void onExecExited(UUID targetId, ExecExited frame) {
+    if (targetId == null || frame == null || frame.report() == null) {
+      return;
+    }
+    UUID leaseId;
+    UUID execId;
+    try {
+      leaseId = UUID.fromString(frame.leaseId());
+      execId = UUID.fromString(frame.report().execId());
+    } catch (IllegalArgumentException ignored) {
+      return;
+    }
+    Lease lease = leases.find(leaseId);
+    if (lease == null || !targetId.equals(lease.targetId)) {
+      return;
+    }
+    Instant now = Instant.now();
+    LeaseExec settled =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () -> {
+                  LeaseExec row = LeaseExec.findById(execId, LockModeType.PESSIMISTIC_WRITE);
+                  if (row == null || !leaseId.equals(row.leaseId) || !row.running()) {
+                    return null;
+                  }
+                  apply(row, frame.report(), now);
+                  return row.running() ? null : row;
+                });
+    if (settled != null) {
+      events.execChanged(lease, settled);
+    }
+  }
+
   /** Each RUNNING row against its report: applied, or FAILED with {@code missing} when none. */
   private void settle(
-      List<LeaseExec> running, Map<String, ExecReport> reports, String missing, Instant now) {
-    QuarkusTransaction.requiringNew()
-        .run(
-            () -> {
-              for (LeaseExec stale : running) {
-                LeaseExec row = LeaseExec.findById(stale.id, LockModeType.PESSIMISTIC_WRITE);
-                if (row == null || !row.running()) {
-                  continue;
-                }
-                ExecReport report = reports.get(row.id.toString());
-                if (report != null) {
-                  apply(row, report, now);
-                } else if (row.startedAt != null
-                    || row.createdAt.plus(UNCONFIRMED).isBefore(now)
-                    || !missing.startsWith("its runner")) {
-                  row.state = LeaseExec.FAILED;
-                  row.detail = missing;
-                  row.endedAt = now;
-                }
-              }
-            });
+      Lease lease,
+      List<LeaseExec> running,
+      Map<String, ExecReport> reports,
+      String missing,
+      Instant now) {
+    List<LeaseExec> finished =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () -> {
+                  List<LeaseExec> ended = new ArrayList<>();
+                  for (LeaseExec stale : running) {
+                    LeaseExec row = LeaseExec.findById(stale.id, LockModeType.PESSIMISTIC_WRITE);
+                    if (row == null || !row.running()) {
+                      continue;
+                    }
+                    ExecReport report = reports.get(row.id.toString());
+                    if (report != null) {
+                      apply(row, report, now);
+                      if (!row.running()) {
+                        ended.add(row);
+                      }
+                    } else if (row.startedAt != null
+                        || row.createdAt.plus(UNCONFIRMED).isBefore(now)
+                        || !missing.startsWith("its runner")) {
+                      row.state = LeaseExec.FAILED;
+                      row.detail = missing;
+                      row.endedAt = now;
+                      ended.add(row);
+                    }
+                  }
+                  return ended;
+                });
+    for (LeaseExec done : finished) {
+      events.execChanged(lease, done);
+    }
   }
 
   /** A runner's report onto its row. */
