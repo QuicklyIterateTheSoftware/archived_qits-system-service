@@ -174,7 +174,7 @@
         <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.134647</qits.platform-access-monorepo-pacts-qits-system-service.version>
         <qits.ci-service-pacts-qits-system-service.version>2026.1205.221140</qits.ci-service-pacts-qits-system-service.version>
         <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1212.103953</qits.system-runner-daemon-pacts-qits-system-service.version>
-        <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1212.172847</qits.workspaces-goservice-pacts-qits-system-service.version>
+        <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1213.204404</qits.workspaces-goservice-pacts-qits-system-service.version>
         <qits.projects-goservice-pacts-qits-system-service.version>2026.1208.102232</qits.projects-goservice-pacts-qits-system-service.version>
         <qits.release-service-pacts-qits-system-service.version>2026.1211.153933</qits.release-service-pacts-qits-system-service.version>
 
