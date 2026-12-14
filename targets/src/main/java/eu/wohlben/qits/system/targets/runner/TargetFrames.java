@@ -161,7 +161,21 @@ public class TargetFrames {
                 buildArgs.put(e.getKey(), e.getValue().asText());
               });
     }
+    List<String> tags = new ArrayList<>();
+    JsonNode tagsNode = node.get("tags");
+    if (tagsNode != null && !tagsNode.isNull()) {
+      if (!tagsNode.isArray()) {
+        throw new IllegalArgumentException("imageBuild.tags must be a JSON array of strings");
+      }
+      for (JsonNode tag : tagsNode) {
+        if (!tag.isTextual()) {
+          throw new IllegalArgumentException("imageBuild.tags must be a JSON array of strings");
+        }
+        tags.add(tag.asText());
+      }
+    }
     boolean push = node.hasNonNull("push") && node.get("push").asBoolean();
+    boolean cacheInline = node.hasNonNull("cacheInline") && node.get("cacheInline").asBoolean();
     return new ImageBuild(
         text(node, "worktree"),
         text(node, "context"),
@@ -171,7 +185,10 @@ public class TargetFrames {
         text(node, "image"),
         push,
         text(node, "outputDir"),
-        buildArgs);
+        buildArgs,
+        tags,
+        text(node, "cacheFrom"),
+        cacheInline);
   }
 
   /**

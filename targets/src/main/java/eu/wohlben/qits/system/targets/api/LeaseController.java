@@ -130,7 +130,7 @@ public class LeaseController {
               description =
                   "Structured build specification of an IMAGE_BUILD lease (qits-3379): {worktree,"
                       + " context, dockerfileDir, dockerfile, target, image, push, outputDir,"
-                      + " buildArgs}. Required on IMAGE_BUILD, refused on every other type")
+                      + " buildArgs, tags, cacheFrom, cacheInline}. Required on IMAGE_BUILD, refused on every other type")
           JsonNode imageBuild) {}
 
   @Schema(name = "LeaseRepository")
