@@ -172,6 +172,11 @@ types never use it; a RELEASE lease with MB is charged to the offer only, never 
 conjunct, so nothing is charged twice. Its container limit is set to `<MB>m`. A RELEASE lease of 0 MB
 is a checkout or dependency step: it takes nothing from the offer, runs under the fixed
 `release.checkout-memory` (1g), and that limit is charged to the memory conjunct like any lease's.
+An IMAGE_BUILD lease takes MB from the same offer, and its build runs in the target's one shared
+buildkitd, so it is also held by the builder (qits-3886): it fits only while the target's other
+occupying IMAGE_BUILD leases' MB plus its own stay within `builderMemoryBytes` in MB, or no image
+build runs there (one larger than the builder runs alone); a runner that reports no builder holds
+nothing back. One that names no `releaseMemory`, or 0, takes `release.image-build-memory` (4000).
 Every RELEASE lease names a `workKey`, its release request's volume, which pins it to that volume's
 target. A release request holds its volume before any lease (`PUT /work-volumes/{workKey}`): the
 row is made on the available target with the most free release MB, the estate's `workVolumes` names
@@ -681,7 +686,8 @@ under it — so the landing app's apex can dial the socket while a foreign page 
 The targets module's keys are `qits.system.targets.*`, defaulted in
 `targets/src/main/resources/META-INF/microprofile-config.properties`: `tenants.<app>`,
 `slot-images.{ci,workspace,desk,agent,release}` (release: any `qits/build-images` repository),
-`release.checkout-memory=1g` (qits-3371: the limit of a 0 MB RELEASE lease), `probe-image` (optional: the probe runs the newest WORKSPACE,
+`release.checkout-memory=1g` (qits-3371: the limit of a 0 MB RELEASE lease),
+`release.image-build-memory=4000` (qits-3886: the MB of an IMAGE_BUILD lease that names none), `probe-image` (optional: the probe runs the newest WORKSPACE,
 else DESK, else AGENT, lease's image first), `node-mirror-image` (optional, qits-3003: an override of
 the node mirror's full image; unset is the pinned `MirrorNodeImage.VERSION`, qits-3010), `registry-mirrors.{registry-hosts,mirror-hosts,
 upstreams}`, `runner-version-override`, `reconnect-grace=PT2M`, `silence-limit=PT1M` and

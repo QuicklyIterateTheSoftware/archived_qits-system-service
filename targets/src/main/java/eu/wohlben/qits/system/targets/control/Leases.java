@@ -247,6 +247,8 @@ public class Leases {
       throw TargetRefusal.badRequest("A CI lease keeps no work volume, so it takes no workKey");
     }
     requireReleaseMemory(request);
+    // qits-3886: an IMAGE_BUILD lease always reserves builder memory; none or 0 is the default.
+    Integer releaseMemory = releaseMemoryOf(request, config.release().imageBuildMemory());
     requireRepository(request);
     JsonNode imageBuild = requireImageBuild(request);
     Map<String, String> adopt = requireAdopt(request.adopt(), request.workKey());
@@ -254,7 +256,7 @@ public class Leases {
         releaseLimit(
             LeaseSpecs.require(request.spec(), request.slotType(), config.slotImages()),
             request.slotType(),
-            request.releaseMemory());
+            releaseMemory);
     Lease created;
     try {
       created =
@@ -284,7 +286,7 @@ public class Leases {
                     lease.avoidTargetId = request.avoidTargetId();
                     // qits-2568: only CI sends image builds; on any other type the flag is dropped.
                     lease.builds = request.builds() && request.slotType() == SlotType.CI;
-                    lease.releaseMemory = request.releaseMemory();
+                    lease.releaseMemory = releaseMemory;
                     lease.priority = request.priority();
                     lease.state = LeaseState.QUEUED;
                     lease.spec = LeaseSpecs.text(spec);
@@ -363,7 +365,9 @@ public class Leases {
       }
       return;
     }
-    if (request.releaseMemory() == null || request.releaseMemory() < 0) {
+    boolean defaulted = request.slotType() == SlotType.IMAGE_BUILD;
+    if ((request.releaseMemory() == null && !defaulted)
+        || (request.releaseMemory() != null && request.releaseMemory() < 0)) {
       throw TargetRefusal.badRequest(
           "A " + request.slotType().name() + " lease needs releaseMemory: the MB it takes, or 0");
     }
@@ -372,6 +376,20 @@ public class Leases {
           "A " + request.slotType().name() + " lease needs a workKey: the work volume of its release request");
     }
     requireReleaseWorkKey(request.workKey());
+  }
+
+  /**
+   * The release memory {@code request} takes (qits-3886): what it names, except that an IMAGE_BUILD
+   * lease that names none or 0 takes {@code imageBuildDefault}. Its build runs in the target's shared
+   * builder, outside its own container, so a lease that reserves nothing lets builds pile up there
+   * until the kernel kills one; a client from before this sent no figure, or 0.
+   */
+  static Integer releaseMemoryOf(NewLease request, int imageBuildDefault) {
+    if (request.slotType() == SlotType.IMAGE_BUILD
+        && (request.releaseMemory() == null || request.releaseMemory() <= 0)) {
+      return Math.max(1, imageBuildDefault);
+    }
+    return request.releaseMemory();
   }
 
   static JsonNode requireImageBuild(NewLease request) {

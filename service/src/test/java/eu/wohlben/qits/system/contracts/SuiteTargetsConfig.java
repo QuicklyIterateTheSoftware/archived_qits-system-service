@@ -88,6 +88,11 @@ record SuiteTargetsConfig(String idpUrl, String clientId, String secret) impleme
       }
 
       @Override
+      public int imageBuildMemory() {
+        return 4000;
+      }
+
+      @Override
       public java.time.Duration preparerCheck() {
         return java.time.Duration.ofSeconds(30);
       }

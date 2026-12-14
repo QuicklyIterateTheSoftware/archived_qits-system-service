@@ -263,6 +263,8 @@ public class TargetAllocation {
     Map<UUID, Integer> building = buildingInTransaction();
     // qits-3371: the release memory each target's RELEASE leases take, in MB.
     Map<UUID, Integer> release = releaseUsedInTransaction();
+    // qits-3886: the MB each target's IMAGE_BUILD leases take of its shared builder.
+    Map<UUID, Integer> imageBuilding = imageBuildingInTransaction();
     List<TargetSlots> slots = new ArrayList<>();
     for (Target target : rows) {
       slots.add(
@@ -286,7 +288,9 @@ public class TargetAllocation {
                       target.builderConcurrentBuilds, building.getOrDefault(target.id, 0)))
               .withRelease(
                   SlotAllocator.ReleasePool.of(
-                      target.maxReleaseMemory, release.getOrDefault(target.id, 0))));
+                          target.maxReleaseMemory, release.getOrDefault(target.id, 0))
+                      .withBuilder(
+                          target.builderMemoryBytes, imageBuilding.getOrDefault(target.id, 0))));
     }
     return slots;
   }
@@ -519,6 +523,28 @@ public class TargetAllocation {
                 "select l.targetId, sum(l.releaseMemory) from Lease l where l.targetId is not null"
                     + " and l.releaseMemory > 0 and l.state in :occupying group by l.targetId",
                 Object[].class)
+            .setParameter("occupying", LeaseState.OCCUPYING)
+            .getResultList();
+    for (Object[] row : rows) {
+      used.put((UUID) row[0], ((Number) row[1]).intValue());
+    }
+    return used;
+  }
+
+  /**
+   * The release memory each target's GRANTED, RUNNING and ENDING IMAGE_BUILD leases take, in MB
+   * (qits-3886): what {@link SlotAllocator.ReleasePool#building()} counts against the builder.
+   */
+  static Map<UUID, Integer> imageBuildingInTransaction() {
+    Map<UUID, Integer> used = new HashMap<>();
+    List<Object[]> rows =
+        Lease.getEntityManager()
+            .createQuery(
+                "select l.targetId, sum(l.releaseMemory) from Lease l where l.targetId is not null"
+                    + " and l.slotType = :imageBuild and l.releaseMemory > 0"
+                    + " and l.state in :occupying group by l.targetId",
+                Object[].class)
+            .setParameter("imageBuild", SlotType.IMAGE_BUILD)
             .setParameter("occupying", LeaseState.OCCUPYING)
             .getResultList();
     for (Object[] row : rows) {

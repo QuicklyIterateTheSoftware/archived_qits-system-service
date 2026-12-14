@@ -176,9 +176,14 @@ public final class SlotAllocator {
 
   /**
    * A target's release memory as this pass sees it (qits-3371): {@code total}, the MB it offers (0:
-   * none); {@code used}, the MB its GRANTED, RUNNING and ENDING RELEASE leases take.
+   * none); {@code used}, the MB its GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD leases take.
+   *
+   * <p>{@code builder} and {@code building} (qits-3886): the MB of the target's shared buildkitd
+   * ({@code builder_memory_bytes} in MB; 0 when the runner reports none, then nothing is checked)
+   * and the MB its occupying IMAGE_BUILD leases take. Every IMAGE_BUILD lease's build runs in that
+   * one builder's cgroup, so the pool alone let six 4000 MB builds into an 8 GiB builder.
    */
-  public record ReleasePool(int total, int used) {
+  public record ReleasePool(int total, int used, int builder, int building) {
 
     /** No release memory offered. */
     public static final ReleasePool NONE = new ReleasePool(0, 0);
@@ -186,11 +191,49 @@ public final class SlotAllocator {
     public ReleasePool {
       total = Math.max(0, total);
       used = Math.max(0, used);
+      builder = Math.max(0, builder);
+      building = Math.max(0, building);
+    }
+
+    /** A pool on a target whose builder is not known: no IMAGE_BUILD is held by the builder. */
+    public ReleasePool(int total, int used) {
+      this(total, used, 0, 0);
     }
 
     /** {@code total} as the row holds it: null is none. */
     public static ReleasePool of(Integer total, int used) {
       return new ReleasePool(total == null ? 0 : total, used);
+    }
+
+    /**
+     * The same pool with its builder (qits-3886): {@code builderBytes} as the row holds it (null,
+     * from an older runner, is unknown) and {@code building} the MB its IMAGE_BUILD leases take.
+     */
+    public ReleasePool withBuilder(Long builderBytes, int building) {
+      int mb =
+          builderBytes == null || builderBytes <= 0
+              ? 0
+              : (int) Math.min(Integer.MAX_VALUE, builderBytes / (1024L * 1024L));
+      return new ReleasePool(total, used, mb, building);
+    }
+
+    /** Whether the builder is known, and so holds IMAGE_BUILD leases. */
+    public boolean builderKnown() {
+      return builder > 0;
+    }
+
+    /** The builder's MB still free for image builds, never below 0. */
+    public int builderFree() {
+      return Math.max(0, builder - building);
+    }
+
+    /**
+     * Whether an IMAGE_BUILD lease of {@code units} MB fits the builder (qits-3886): an unknown
+     * builder holds nothing back, and a builder that runs no image build takes one of any size (a
+     * build declared above the builder's cap runs alone rather than waiting for ever).
+     */
+    public boolean builderFits(int units) {
+      return !builderKnown() || building == 0 || building + units <= builder;
     }
 
     /** Whether the target offers any release memory. */
@@ -204,7 +247,13 @@ public final class SlotAllocator {
     }
 
     ReleasePool plus(int units) {
-      return new ReleasePool(total, used + Math.max(0, units));
+      return plus(units, false);
+    }
+
+    /** One more lease of {@code units} MB; one more image build on the builder when {@code build}. */
+    ReleasePool plus(int units, boolean build) {
+      int mb = Math.max(0, units);
+      return new ReleasePool(total, used + mb, builder, build ? building + mb : building);
     }
   }
 
@@ -383,7 +432,7 @@ public final class SlotAllocator {
           signedIn,
           memory,
           builder,
-          release.plus(request.releaseUnits()));
+          release.plus(request.releaseUnits(), request.type() == SlotType.IMAGE_BUILD));
     }
   }
 
@@ -588,7 +637,7 @@ public final class SlotAllocator {
     Map<UUID, TargetSlots> state = stateOf(targets);
     place(state, queue);
     if (type.usesReleaseMemory()) {
-      return grantableRelease(targets, state);
+      return grantableRelease(targets, state, type);
     }
     long fallback = Math.max(0, fallbackCharge);
     List<Grantable> out = new ArrayList<>();
@@ -622,15 +671,26 @@ public final class SlotAllocator {
   /**
    * {@link #grantable} for RELEASE (qits-3371), counted in MB, not leases: {@code held} is the MB the
    * target's RELEASE leases take now, {@code grantable} the MB still free once the queue is placed
-   * (0 on a target that is not available or offers none), {@code detail} why it is 0.
+   * (0 on a target that is not available or offers none), {@code detail} why it is 0. For
+   * IMAGE_BUILD (qits-3886) the MB free is also bounded by its builder's free MB while an image
+   * build runs there.
    */
   private static List<Grantable> grantableRelease(
-      List<TargetSlots> targets, Map<UUID, TargetSlots> state) {
+      List<TargetSlots> targets, Map<UUID, TargetSlots> state, SlotType type) {
     List<Grantable> out = new ArrayList<>();
     for (TargetSlots before : targets) {
       TargetSlots target = state.get(before.id());
-      String stoppedBy = releaseRefusal(target, 1, 0);
+      String stoppedBy = releaseRefusal(target, type, 1, 0);
       int free = stoppedBy == null ? target.release().free() : 0;
+      if (stoppedBy == null
+          && type == SlotType.IMAGE_BUILD
+          && target.release().builderKnown()
+          && target.release().building() > 0) {
+        free = Math.min(free, target.release().builderFree());
+        if (free == 0) {
+          stoppedBy = builderShort(target, 1);
+        }
+      }
       out.add(
           new Grantable(
               target.id(), target.name(), before.release().used(), free, free > 0 ? null : stoppedBy));
@@ -718,6 +778,7 @@ public final class SlotAllocator {
     TargetSlots best = null;
     boolean offered = false;
     boolean poolShort = false;
+    boolean builderShort = false;
     for (TargetSlots target : candidates) {
       if (!target.available() || !target.release().offered()) {
         continue;
@@ -727,7 +788,13 @@ public final class SlotAllocator {
         poolShort = true;
         continue;
       }
-      if (releaseRefusal(target, request.releaseUnits(), request.chargeBytes()) != null) {
+      if (request.type() == SlotType.IMAGE_BUILD
+          && !target.release().builderFits(request.releaseUnits())) {
+        builderShort = true;
+        continue;
+      }
+      if (releaseRefusal(target, request.type(), request.releaseUnits(), request.chargeBytes())
+          != null) {
         continue;
       }
       if (best == null
@@ -745,6 +812,8 @@ public final class SlotAllocator {
       detail = NO_RELEASE_TARGET;
     } else if (poolShort) {
       detail = "no target has " + request.releaseUnits() + " MB of release memory free";
+    } else if (builderShort) {
+      detail = "no target's builder has " + request.releaseUnits() + " MB free for an image build";
     } else {
       detail = "no target has memory for " + sized(SlotType.RELEASE, request.chargeBytes());
     }
@@ -781,6 +850,14 @@ public final class SlotAllocator {
    * but its fixed limit must fit the target's memory.
    */
   static String releaseRefusal(TargetSlots target, int units, long chargeBytes) {
+    return releaseRefusal(target, SlotType.RELEASE, units, chargeBytes);
+  }
+
+  /**
+   * {@link #releaseRefusal(TargetSlots, int, long)} for a lease of {@code type}: an IMAGE_BUILD
+   * lease must also fit the target's builder (qits-3886, {@link ReleasePool#builderFits}).
+   */
+  static String releaseRefusal(TargetSlots target, SlotType type, int units, long chargeBytes) {
     if (target.quarantined()) {
       return "target " + target.name() + " is quarantined";
     }
@@ -800,16 +877,32 @@ public final class SlotAllocator {
           + " MB of release memory free, not "
           + units;
     }
+    if (type == SlotType.IMAGE_BUILD && !target.release().builderFits(units)) {
+      return builderShort(target, units);
+    }
     if (units == 0 && !memoryFits(target, SlotType.RELEASE, chargeBytes)) {
       return "target " + target.name() + " has no memory for " + sized(SlotType.RELEASE, chargeBytes);
     }
     return null;
   }
 
+  /** The detail of an IMAGE_BUILD lease its target's builder cannot take now (qits-3886). */
+  static String builderShort(TargetSlots target, int units) {
+    return "target "
+        + target.name()
+        + "'s builder has "
+        + target.release().builderFree()
+        + " of "
+        + target.release().builder()
+        + " MB free for image builds, not "
+        + units;
+  }
+
   /** Why {@code target} would not take {@code request} now; null when it would. */
   static String refusal(TargetSlots target, Request request) {
     if (request.type().usesReleaseMemory()) {
-      return releaseRefusal(target, request.releaseUnits(), request.chargeBytes());
+      return releaseRefusal(
+          target, request.type(), request.releaseUnits(), request.chargeBytes());
     }
     return refusal(target, request.type(), request.chargeBytes(), request.builds());
   }
@@ -828,7 +921,7 @@ public final class SlotAllocator {
    */
   static String refusal(TargetSlots target, SlotType type, long chargeBytes, boolean builds) {
     if (type.usesReleaseMemory()) {
-      return releaseRefusal(target, 0, chargeBytes);
+      return releaseRefusal(target, type, 0, chargeBytes);
     }
     if (target.quarantined()) {
       return "target " + target.name() + " is quarantined";

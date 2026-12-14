@@ -106,6 +106,13 @@ public interface TargetsConfig {
     String preparerMemory();
 
     /**
+     * The release memory, in MB, of an IMAGE_BUILD lease that names none or 0 (qits-3886): what
+     * its build is held to take of the target's shared builder and its release memory.
+     */
+    @io.smallrye.config.WithDefault("4000")
+    int imageBuildMemory();
+
+    /**
      * How many commands one release preparer runs at once (qits-3601); one at a time for each
      * request all the same.
      */

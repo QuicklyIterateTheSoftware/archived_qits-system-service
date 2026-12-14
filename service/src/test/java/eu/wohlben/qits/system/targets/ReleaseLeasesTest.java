@@ -536,6 +536,111 @@ class ReleaseLeasesTest {
         .statusCode(400);
   }
 
+  private static Response imageBuild(String ownerRef, String workKey, String releaseMemory) {
+    return service("dev-qits-release")
+        .contentType("application/json")
+        .body(
+            "{\"slotType\":\"IMAGE_BUILD\",\"ownerRef\":\""
+                + ownerRef
+                + "\",\"workKey\":\""
+                + workKey
+                + "\""
+                + (releaseMemory == null ? "" : ",\"releaseMemory\":" + releaseMemory)
+                + ",\"spec\":{\"image\":\"registry.qits.wohlben.eu/qits/build-images/ci-slot:2026.1\",\"user\":\"build\"},"
+                + "\"imageBuild\":{\"worktree\":\"worktrees/fold\",\"context\":\".\"}}")
+        .post(LEASES);
+  }
+
+  /**
+   * qits-3886: every IMAGE_BUILD lease's build runs in the target's one shared buildkitd, so the
+   * builder's memory (builder_memory_bytes) holds them as well as the release memory. Two 6000 MB
+   * builds fit a 12000 MB pool, not an 8 GiB builder: the second waits, naming the builder, and is
+   * granted once the first ends. A RELEASE lease is never held by the builder.
+   */
+  @Test
+  void aSecondImageBuildThatWouldOverfillTheBuilderQueuesUntilTheFirstEnds() throws Exception {
+    UUID target = connectedLab();
+    TargetRows.memory(target, 16 * GIB, 8 * GIB);
+    offer(target, "12000").then().statusCode(200);
+    hold("rel-rr-oom").then().statusCode(201);
+
+    UUID first =
+        UUID.fromString(
+            imageBuild("rel-rr-oom-img-a", "rel-rr-oom", "6000")
+                .then()
+                .statusCode(201)
+                .extract()
+                .path("id"));
+    allocation.pass();
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(first).state);
+
+    UUID second =
+        UUID.fromString(
+            imageBuild("rel-rr-oom-img-b", "rel-rr-oom", "6000")
+                .then()
+                .statusCode(201)
+                .extract()
+                .path("id"));
+    allocation.pass();
+    assertEquals(LeaseState.QUEUED, TargetRows.reload(second).state);
+    assertEquals(
+        "target lab's builder has 2192 of 8192 MB free for image builds, not 6000",
+        TargetRows.reload(second).detail);
+    admin()
+        .get(TARGETS + "/capacity?slotType=image_build")
+        .then()
+        .statusCode(200)
+        .body("grantable", equalTo(2192));
+
+    // The release memory the builder does not hold still goes to a RELEASE lease.
+    UUID step = build("rel-rr-oom-step", "rel-rr-oom", 6000);
+    allocation.pass();
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(step).state);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                eu.wohlben.qits.system.targets.entity.Lease
+                        .<eu.wohlben.qits.system.targets.entity.Lease>findById(step)
+                        .state =
+                    LeaseState.ENDED);
+
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                eu.wohlben.qits.system.targets.entity.Lease
+                        .<eu.wohlben.qits.system.targets.entity.Lease>findById(first)
+                        .state =
+                    LeaseState.ENDED);
+    allocation.pass();
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(second).state);
+    assertEquals(target, TargetRows.reload(second).targetId);
+  }
+
+  /**
+   * qits-3886: a client from before it names no releaseMemory on an IMAGE_BUILD lease, or 0; either
+   * takes qits.system.targets.release.image-build-memory (4000), so no image build reserves nothing.
+   */
+  @Test
+  void anImageBuildLeaseThatNamesNoMemoryTakesTheDefault() throws Exception {
+    UUID target = connectedLab();
+    offer(target, "8000").then().statusCode(200);
+    hold("rel-rr-old").then().statusCode(201);
+
+    imageBuild("rel-rr-old-img-a", "rel-rr-old", null)
+        .then()
+        .statusCode(201)
+        .body("releaseMemory", equalTo(4000));
+    imageBuild("rel-rr-old-img-b", "rel-rr-old", "0")
+        .then()
+        .statusCode(201)
+        .body("releaseMemory", equalTo(4000));
+    imageBuild("rel-rr-old-img-c", "rel-rr-old", "-1").then().statusCode(400);
+    // A RELEASE lease still names its memory.
+    release("dev-qits-release", "rel-rr-old-step", ",\"workKey\":\"rel-rr-old\"")
+        .then()
+        .statusCode(400);
+  }
+
   // --- the volume of a release request ---------------------------------------------------------
 
   @Test

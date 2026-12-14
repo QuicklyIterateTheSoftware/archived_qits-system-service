@@ -135,6 +135,12 @@ owner's. A volume is held with no lease by `WorkVolumes.commission` (`PUT /work-
 RELEASE tenants only), on `SlotAllocator.volumeTarget`; the estate's `workVolumes` names every
 volume a target holds so the runner makes it. The capacity read answers MB for RELEASE.
 `ReleaseAllocatorTest` is the table; `ReleaseLeasesTest` the APIs and the volume's life.
+IMAGE_BUILD takes MB of the same pool and is also held by the target's builder (qits-3886,
+`ReleasePool.builderFits`): `G = 0 or G + u ≤ B_MB`, `G` the MB of its occupying IMAGE_BUILD leases
+(`TargetAllocation.imageBuildingInTransaction`), `B_MB` `builder_memory_bytes` in MB (null: not
+checked). Every image build runs in that one buildkitd's cgroup, so the pool alone granted six 4000 MB
+builds into an 8 GiB builder and the kernel killed them. A missing or 0 `releaseMemory` on IMAGE_BUILD
+is `release.image-build-memory` (4000), never a 400 and never a lease that reserves nothing.
 
 **A RELEASE step is run, read and judged through the runner** (qits-3408). Its work key, on the
 lease and on the hold, starts with `rel-` (`Leases.requireReleaseWorkKey`, 400

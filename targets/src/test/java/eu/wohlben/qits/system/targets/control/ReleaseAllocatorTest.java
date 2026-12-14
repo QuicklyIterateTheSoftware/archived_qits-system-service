@@ -213,4 +213,68 @@ class ReleaseAllocatorTest {
     assertEquals(0, grantable.get(1).grantable());
     assertEquals("target beta offers no release memory", grantable.get(1).detail());
   }
+
+  // --- image builds and the shared builder (qits-3886) --------------------------------------------
+
+  private static Request image(int mb) {
+    return new Request(
+        UUID.randomUUID(), SlotType.IMAGE_BUILD, 0, T0.plusSeconds(counter++), null, MB, null,
+        false, mb);
+  }
+
+  /** {@code pool} MB offered, an 8 GiB builder, {@code building} MB of image builds on it. */
+  private static TargetSlots withBuilder(UUID id, String name, int pool, int used, int building) {
+    return new TargetSlots(id, name, 4, null, null, null, true, false, false)
+        .withRelease(new ReleasePool(pool, used).withBuilder(8 * GIB, building));
+  }
+
+  @Test
+  void imageBuildsQueueForTheBuilderThoughThePoolHasRoom() {
+    // The workstation on 2026-12-13: 24000 MB offered, an 8 GiB builder, a batch of 4000 MB builds.
+    List<Request> queue = new ArrayList<>();
+    for (int i = 0; i < 6; i++) {
+      queue.add(image(4000));
+    }
+    List<Decision> decisions =
+        SlotAllocator.allocate(List.of(withBuilder(A, "workstation", 24000, 0, 0)), queue);
+    assertEquals(2, granted(decisions), "8000 of 8192 MB, not the pool's six");
+    assertEquals(
+        "no target's builder has 4000 MB free for an image build", decisions.get(2).detail());
+  }
+
+  @Test
+  void anImageBuildIsGrantedWhenTheOneBeforeItEnds() {
+    TargetSlots busy = withBuilder(A, "alpha", 24000, 6000, 6000);
+    assertEquals(
+        "target alpha's builder has 2192 of 8192 MB free for image builds, not 6000",
+        SlotAllocator.refusal(busy, image(6000)));
+    TargetSlots idle = withBuilder(A, "alpha", 24000, 0, 0);
+    assertNull(SlotAllocator.refusal(idle, image(6000)));
+  }
+
+  @Test
+  void theBuilderHoldsOnlyImageBuildsAndAnUnknownOneHoldsNothing() {
+    TargetSlots busy = withBuilder(A, "alpha", 24000, 8000, 8000);
+    assertNull(SlotAllocator.refusal(busy, build(4000)), "a RELEASE lease is not a build");
+    TargetSlots older =
+        new TargetSlots(A, "alpha", 4, null, null, null, true, false, false)
+            .withRelease(new ReleasePool(24000, 8000).withBuilder(null, 8000));
+    assertNull(SlotAllocator.refusal(older, image(4000)), "an older runner reports no builder");
+  }
+
+  @Test
+  void anImageBuildLargerThanTheBuilderRunsAloneRatherThanWaitingForEver() {
+    assertNull(SlotAllocator.refusal(withBuilder(A, "alpha", 24000, 0, 0), image(10000)));
+    assertTrue(
+        SlotAllocator.refusal(withBuilder(A, "alpha", 24000, 1000, 1000), image(10000))
+            .contains("builder has 7192 of 8192 MB free"));
+  }
+
+  @Test
+  void whatTheTargetsCouldStillGrantOfImageBuildsIsBoundByTheBuilder() {
+    List<SlotAllocator.Grantable> grantable =
+        SlotAllocator.grantable(
+            List.of(withBuilder(A, "alpha", 24000, 4000, 4000)), List.of(), SlotType.IMAGE_BUILD, 0);
+    assertEquals(4192, grantable.get(0).grantable());
+  }
 }
