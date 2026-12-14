@@ -219,8 +219,8 @@ components:
           $ref: "#/components/schemas/JsonNode"
           description: "Structured build specification of an IMAGE_BUILD lease (qits-3379):\
             \ {worktree, context, dockerfileDir, dockerfile, target, image, push,\
-            \ outputDir, buildArgs, tags, cacheFrom, cacheInline}. Required on IMAGE_BUILD, refused on every other\
-            \ type"
+            \ outputDir, buildArgs, tags, cacheFrom, cacheInline}. Required on IMAGE_BUILD,\
+            \ refused on every other type"
           type: array
     CreateTargetRequest:
       type: object
