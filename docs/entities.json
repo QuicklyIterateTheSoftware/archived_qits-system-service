@@ -35,36 +35,6 @@
           "site" : "TargetDockerController.exec(String, String, ExecRequest)"
         },
         {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Bytes",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Cpu",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Leases",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$TargetUsageDto",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$UsageDto",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.usage()"
-        },
-        {
           "type" : "eu.wohlben.qits.system.targets.api.TargetViews$CapacityDto",
           "kind" : "via",
           "via" : "eu.wohlben.qits.system.targets.control.TargetAllocation$Capacity",
@@ -117,12 +87,6 @@
           "kind" : "assembler",
           "via" : null,
           "site" : "TargetAllocation.capacity(SlotType)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "kind" : "assembler",
-          "via" : null,
-          "site" : "TargetUsages.leaseCountsInTransaction()"
         },
         {
           "type" : "eu.wohlben.qits.system.targets.runner.LeaseCommands$Page",
@@ -205,14 +169,6 @@
           "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$CapacityDto",
           "kind" : "returns",
           "cardinality" : "single"
-        },
-        {
-          "operationId" : "getTargetsUsage",
-          "method" : "GET",
-          "path" : "/targets/usage",
-          "dto" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Bytes",
-          "kind" : "returns",
-          "cardinality" : "collection"
         },
         {
           "operationId" : "leaseExecLogPage",
@@ -441,8 +397,24 @@
       "reason" : "Tombstone of a volume left on an offline node: the node's estate reads it as a purge, and the work volume a person reads is the WorkVolume row.",
       "projectionOf" : null,
       "knownGap" : null,
-      "dtos" : [ ],
-      "operations" : [ ]
+      "dtos" : [
+        {
+          "type" : "eu.wohlben.qits.system.targets.control.WorkVolumes$Commissioned",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "WorkVolumes.held(String, String)"
+        }
+      ],
+      "operations" : [
+        {
+          "operationId" : "holdWorkVolume",
+          "method" : "PUT",
+          "path" : "/work-volumes/{workKey}",
+          "dto" : "eu.wohlben.qits.system.targets.control.WorkVolumes$Commissioned",
+          "kind" : "body",
+          "cardinality" : "single"
+        }
+      ]
     },
     {
       "entity" : "eu.wohlben.qits.system.targets.entity.ReleasePreparer",
@@ -599,36 +571,6 @@
           "kind" : "assembler",
           "via" : null,
           "site" : "TargetDockerController.exec(String, String, ExecRequest)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Bytes",
-          "kind" : "mapper",
-          "via" : null,
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Cpu",
-          "kind" : "mapper",
-          "via" : null,
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Leases",
-          "kind" : "mapper",
-          "via" : null,
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$TargetUsageDto",
-          "kind" : "mapper",
-          "via" : null,
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$UsageDto",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$TargetUsageDto",
-          "site" : "TargetUsageViews.usage()"
         },
         {
           "type" : "eu.wohlben.qits.system.targets.api.TargetViews$CapacityDto",
@@ -865,14 +807,6 @@
           "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$SignInView",
           "kind" : "returns",
           "cardinality" : "single"
-        },
-        {
-          "operationId" : "getTargetsUsage",
-          "method" : "GET",
-          "path" : "/targets/usage",
-          "dto" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Bytes",
-          "kind" : "returns",
-          "cardinality" : "collection"
         },
         {
           "operationId" : "greenlightTarget",
@@ -1129,36 +1063,6 @@
       "knownGap" : null,
       "dtos" : [
         {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Bytes",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Cpu",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Leases",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$TargetUsageDto",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.view(Target, LeaseCounts)"
-        },
-        {
-          "type" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$UsageDto",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "site" : "TargetUsageViews.usage()"
-        },
-        {
           "type" : "eu.wohlben.qits.system.targets.api.TargetViews$CapacityDto",
           "kind" : "via",
           "via" : "eu.wohlben.qits.system.targets.control.TargetAllocation$Capacity",
@@ -1183,12 +1087,6 @@
           "site" : "TargetAllocation.capacity(SlotType)"
         },
         {
-          "type" : "eu.wohlben.qits.system.targets.control.TargetUsages$LeaseCounts",
-          "kind" : "assembler",
-          "via" : null,
-          "site" : "TargetUsages.leaseCountsInTransaction()"
-        },
-        {
           "type" : "eu.wohlben.qits.system.targets.control.WorkVolumes$Commissioned",
           "kind" : "factory",
           "via" : null,
@@ -1209,14 +1107,6 @@
           "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$CapacityDto",
           "kind" : "returns",
           "cardinality" : "single"
-        },
-        {
-          "operationId" : "getTargetsUsage",
-          "method" : "GET",
-          "path" : "/targets/usage",
-          "dto" : "eu.wohlben.qits.system.targets.api.TargetUsageViews$Bytes",
-          "kind" : "returns",
-          "cardinality" : "collection"
         },
         {
           "operationId" : "holdWorkVolume",
