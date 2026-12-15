@@ -168,8 +168,8 @@ the estate's per-lease `memory` carries the limit, `release.checkout-memory` at 
 `/release-preparer`; an abandon never fails it. `ReleaseExecTest` holds them.
 
 **A RELEASE lease may name its repository, of its own project only** (qits-3545). `POST /leases`
-takes `repository: {projectId, name}`; `Leases.requireRepository` refuses it on any other type
-(400), a name the node git mirror cannot hold (400, the runner protocol's `LeaseRepository.SEGMENT`,
+takes `repository: {projectId, name}`; `Leases.requireRepository` refuses it on any other type but
+a from-git IMAGE_BUILD (below) (400), a name the node git mirror cannot hold (400, the runner protocol's `LeaseRepository.SEGMENT`,
 no `.git`), and a `projectId` that is not the lease's own, or a lease with no project (403
 `REPOSITORY_NOT_IN_PROJECT`). That is the only wall: repository code is trusted. `lease.repository`
 (V26) keeps the name; `TargetAllocation.EstateEntry` carries it with the lease's `projectId`, and
@@ -179,6 +179,17 @@ it ignores the field). The runner mounts `<projectId>/<name>.git/objects` of the
 the preparer sees the whole mirror at `/qits-node-git` (`QITS_NODE_GIT_MIRROR`). The release
 checkout writes that path into its own store's `objects/info/alternates`. `ReleaseLeasesTest`
 holds the door.
+
+**A from-git IMAGE_BUILD lease names a repository too, and then no work volume** (qits-3952).
+`requireRepository` takes a repository on an IMAGE_BUILD lease under the same name and project
+checks (`Leases.fromGit`), and refuses there a `workKey` and an `imageBuild` naming a `worktree` or
+an `outputDir` (400 each): the build context comes from the git host (the spec's
+`QITS_IMAGE_BUILD_GIT_URL`/`_SHA`/`_TOKEN`), so there is nothing to mount. It runs before
+`requireReleaseMemory`, which asks no work key of such a lease. With no work key the allocator pins
+it to no volume's target and makes no volume, and an unstarted grant is requeued like CI's.
+`TargetFrames.repository` sends the repository on an IMAGE_BUILD entry as well, which is what the
+runner keys its IMAGE_BUILD_GIT policy on (`slotType == IMAGE_BUILD && repository != null`). CI,
+WORKSPACE, DESK and AGENT still name none (400).
 
 **What the targets could still grant is the same rule, asked, not a second copy** (qits-2573).
 `GET /system/api/targets/capacity?slotType=<type>` (the read roles of `GET /targets` and `qits:desk`) answers

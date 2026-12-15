@@ -191,7 +191,12 @@ memory without them is not changed by a patch that names neither. A RELEASE leas
 repository it is for, `repository: {projectId, name}`, only of its own project (403
 `REPOSITORY_NOT_IN_PROJECT`, qits-3545); the estate carries it, and the runner mounts that
 repository's objects from the node git mirror read-only at
-`/qits-node-git/<projectId>/<name>.git/objects` when the mirror holds it. Offer release
+`/qits-node-git/<projectId>/<name>.git/objects` when the mirror holds it. An IMAGE_BUILD lease may
+name one too, under the same checks (qits-3952): it then builds from the git host, the commit its
+spec's `QITS_IMAGE_BUILD_GIT_URL`/`_SHA`/`_TOKEN` name, and has no work volume, so it takes no
+`workKey` (400), its `imageBuild` names no `worktree` and no `outputDir` (400), it is pinned to no
+target, and the estate carries its repository so the runner runs it without a volume. No other type
+names a repository (400). Offer release
 memory only on a target whose runner runs RELEASE leases (qits-3372): an older runner refuses an
 estate that names RELEASE. The work key of a RELEASE lease and of a held volume starts with `rel-`
 (`rel-<request>`, 400 `NOT_A_RELEASE_WORK_KEY` otherwise, qits-3408), and the ack names the release

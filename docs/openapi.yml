@@ -167,8 +167,10 @@ components:
         workKey:
           type: string
           description: "ws-<rowId>, desk-<deskId>, agent-<agentId>, or rel-<request>:\
-            \ the work volume, kept between leases. Required on a RELEASE lease, and\
-            \ there it must start with rel- (qits-3408)"
+            \ the work volume, kept between leases. Required on a RELEASE lease, where\
+            \ it must start with rel- (qits-3408), and on an IMAGE_BUILD lease unless\
+            \ it names a repository: that one builds from the git host and takes none\
+            \ (qits-3952)"
         priority:
           type: integer
           format: int32
@@ -209,11 +211,16 @@ components:
             \ its memory"
         repository:
           $ref: "#/components/schemas/LeaseRepository"
-          description: "The repository a RELEASE lease is for (qits-3545): {projectId,\
+          description: "The repository a RELEASE lease is for (qits-3545), or the\
+            \ one an IMAGE_BUILD lease builds from the git host (qits-3952): {projectId,\
             \ name}. Refused on any other type, and unless projectId is the lease's\
-            \ own (403 REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's\
-            \ objects from the node git mirror into the lease, read-only, at /qits-node-git/<projectId>/<name>.git/objects,\
-            \ when the mirror holds it"
+            \ own (403 REPOSITORY_NOT_IN_PROJECT). On a RELEASE lease the runner mounts\
+            \ that repository's objects from the node git mirror into the lease, read-only,\
+            \ at /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds\
+            \ it. An IMAGE_BUILD lease that names one has no work volume: it takes\
+            \ no workKey, its imageBuild names no worktree and no outputDir, and its\
+            \ spec.env carries QITS_IMAGE_BUILD_GIT_URL, QITS_IMAGE_BUILD_GIT_SHA\
+            \ and QITS_IMAGE_BUILD_GIT_TOKEN"
           type: object
         imageBuild:
           $ref: "#/components/schemas/JsonNode"
@@ -574,8 +581,9 @@ components:
           - PREPARER
         repository:
           type: string
-          description: "The name of the repository a RELEASE lease is for, in its\
-            \ own project (qits-3545); else null"
+          description: "The name of the repository a RELEASE lease is for, or a from-git\
+            \ IMAGE_BUILD lease builds, in its own project (qits-3545, qits-3952);\
+            \ else null"
         imageBuild:
           $ref: "#/components/schemas/JsonNode"
           description: Structured build specification of an IMAGE_BUILD lease (qits-3379);

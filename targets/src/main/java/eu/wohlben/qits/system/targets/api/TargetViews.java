@@ -481,8 +481,8 @@ public class TargetViews {
           String role,
       @Schema(
               description =
-                  "The name of the repository a RELEASE lease is for, in its own project"
-                      + " (qits-3545); else null")
+                  "The name of the repository a RELEASE lease is for, or a from-git IMAGE_BUILD"
+                      + " lease builds, in its own project (qits-3545, qits-3952); else null")
           String repository,
       @Schema(
               description =

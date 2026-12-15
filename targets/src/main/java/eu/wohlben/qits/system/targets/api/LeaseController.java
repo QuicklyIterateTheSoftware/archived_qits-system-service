@@ -91,8 +91,9 @@ public class LeaseController {
       @Schema(
               description =
                   "ws-<rowId>, desk-<deskId>, agent-<agentId>, or rel-<request>: the work volume,"
-                      + " kept between leases. Required on a RELEASE lease, and there it must start"
-                      + " with rel- (qits-3408)")
+                      + " kept between leases. Required on a RELEASE lease, where it must start"
+                      + " with rel- (qits-3408), and on an IMAGE_BUILD lease unless it names a"
+                      + " repository: that one builds from the git host and takes none (qits-3952)")
           String workKey,
       @Schema(description = "Higher first; default 0") Integer priority,
       @Schema(description = "LeaseSpec{image, env, user, limits}", required = true) JsonNode spec,
@@ -120,11 +121,16 @@ public class LeaseController {
           Integer releaseMemory,
       @Schema(
               description =
-                  "The repository a RELEASE lease is for (qits-3545): {projectId, name}. Refused on"
+                  "The repository a RELEASE lease is for (qits-3545), or the one an IMAGE_BUILD"
+                      + " lease builds from the git host (qits-3952): {projectId, name}. Refused on"
                       + " any other type, and unless projectId is the lease's own (403"
-                      + " REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's"
-                      + " objects from the node git mirror into the lease, read-only, at"
-                      + " /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds it")
+                      + " REPOSITORY_NOT_IN_PROJECT). On a RELEASE lease the runner mounts that"
+                      + " repository's objects from the node git mirror into the lease, read-only, at"
+                      + " /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds it. An"
+                      + " IMAGE_BUILD lease that names one has no work volume: it takes no workKey, its"
+                      + " imageBuild names no worktree and no outputDir, and its spec.env carries"
+                      + " QITS_IMAGE_BUILD_GIT_URL, QITS_IMAGE_BUILD_GIT_SHA and"
+                      + " QITS_IMAGE_BUILD_GIT_TOKEN")
           RepositoryRequest repository,
       @Schema(
               description =

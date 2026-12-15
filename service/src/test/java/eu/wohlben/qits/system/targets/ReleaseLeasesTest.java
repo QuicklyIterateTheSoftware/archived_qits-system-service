@@ -641,6 +641,219 @@ class ReleaseLeasesTest {
         .statusCode(400);
   }
 
+  // --- an image build from the git host (qits-3952) ---------------------------------------------
+
+  private static final String GIT_ENV =
+      "\"env\":{\"QITS_IMAGE_BUILD_GIT_URL\":\"http://githost:8080/git/p/qits-ci-service.git\","
+          + "\"QITS_IMAGE_BUILD_GIT_SHA\":\""
+          + "a".repeat(40)
+          + "\",\"QITS_IMAGE_BUILD_GIT_TOKEN\":\"t0ken\"}";
+
+  /** An IMAGE_BUILD lease of project {@code project} naming {@code repository}, plus {@code extra}. */
+  private static Response fromGit(
+      String ownerRef, UUID project, String repository, String imageBuild, String extra) {
+    return service("dev-qits-release")
+        .contentType("application/json")
+        .body(
+            "{\"slotType\":\"IMAGE_BUILD\",\"ownerRef\":\""
+                + ownerRef
+                + "\",\"projectId\":\""
+                + project
+                + "\""
+                + repository
+                + extra
+                + ",\"spec\":{\"image\":\"registry.qits.wohlben.eu/qits/build-images/ci-slot:2026.1\","
+                + "\"user\":\"build\","
+                + GIT_ENV
+                + "},\"imageBuild\":"
+                + imageBuild
+                + "}")
+        .post(LEASES);
+  }
+
+  private static final String GIT_BUILD =
+      "{\"context\":\".\",\"dockerfileDir\":\"docker\",\"image\":\"registry.example/app:1\"}";
+
+  /**
+   * qits-3952: an IMAGE_BUILD lease that names a repository of its own project builds from the git
+   * host. It takes no workKey and no worktree; the lease keeps the repository and the estate
+   * carries it, which is what the runner runs without a volume.
+   */
+  @Test
+  void anImageBuildFromTheGitHostNamesItsRepositoryAndNoVolume() throws Exception {
+    UUID target = connectedLab();
+    offer(target, "8000").then().statusCode(200);
+    UUID project = UUID.randomUUID();
+    String id =
+        fromGit("rel-rr-git-build", project, repository(project, "qits-ci-service"), GIT_BUILD, "")
+            .then()
+            .statusCode(201)
+            .body("slotType", equalTo("IMAGE_BUILD"))
+            .body("repository", equalTo("qits-ci-service"))
+            .body("workKey", nullValue())
+            .body("releaseMemory", equalTo(4000))
+            .extract()
+            .path("id");
+    UUID lease = UUID.fromString(id);
+    assertEquals("qits-ci-service", TargetRows.reload(lease).repository);
+
+    allocation.pass();
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(lease).state);
+    assertEquals(
+        0L,
+        (long) QuarkusTransaction.requiringNew().call(() -> WorkVolume.count()),
+        "a from-git build makes no work volume");
+    Estate sent =
+        runner.await(
+            Estate.class,
+            e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(lease.toString())));
+    var entry =
+        sent.leases().stream()
+            .filter(l -> l.leaseId().equals(lease.toString()))
+            .findFirst()
+            .orElseThrow();
+    assertEquals(new LeaseRepository(project.toString(), "qits-ci-service"), entry.repository());
+    assertNull(entry.workVolume());
+    assertNull(entry.imageBuild().worktree());
+  }
+
+  @Test
+  void anImageBuildFromTheGitHostTakesNoWorkKeyWorktreeOrOutputDir() {
+    UUID project = UUID.randomUUID();
+    String named = repository(project, "qits-ci-service");
+    fromGit("rel-rr-git-a", project, named, GIT_BUILD, ",\"workKey\":\"rel-rr-git\"")
+        .then()
+        .statusCode(400)
+        .body(
+            "message",
+            equalTo(
+                "An IMAGE_BUILD lease that names a repository builds from the git host and keeps"
+                    + " no work volume, so it takes no workKey"));
+    fromGit(
+            "rel-rr-git-b",
+            project,
+            named,
+            "{\"worktree\":\"worktrees/fold\",\"context\":\".\"}",
+            "")
+        .then()
+        .statusCode(400)
+        .body(
+            "message",
+            equalTo(
+                "An IMAGE_BUILD lease that names a repository builds from the git host, so its"
+                    + " imageBuild names no worktree"));
+    fromGit("rel-rr-git-c", project, named, "{\"context\":\".\",\"outputDir\":\"out\"}", "")
+        .then()
+        .statusCode(400)
+        .body(
+            "message",
+            equalTo(
+                "An IMAGE_BUILD lease that names a repository has no work volume to export to, so"
+                    + " its imageBuild names no outputDir"));
+    // A malformed imageBuild is refused in its own words, not as a from-git one.
+    fromGit("rel-rr-git-d", project, named, "\"worktrees/fold\"", "")
+        .then()
+        .statusCode(400)
+        .body("message", equalTo("An IMAGE_BUILD lease needs an imageBuild object"));
+    // Another project's repository is the RELEASE lease's 403.
+    fromGit("rel-rr-git-e", project, repository(UUID.randomUUID(), "qits"), GIT_BUILD, "")
+        .then()
+        .statusCode(403)
+        .body("code", equalTo("REPOSITORY_NOT_IN_PROJECT"));
+    // A volume build without a repository still needs its work key.
+    imageBuild("rel-rr-git-f", "rel-rr-git", null).then().statusCode(201);
+    service("dev-qits-release")
+        .contentType("application/json")
+        .body(
+            "{\"slotType\":\"IMAGE_BUILD\",\"ownerRef\":\"rel-rr-git-g\",\"releaseMemory\":4000,"
+                + "\"spec\":{\"image\":\"registry.qits.wohlben.eu/qits/build-images/ci-slot:2026.1\"},"
+                + "\"imageBuild\":{\"worktree\":\"worktrees/fold\"}}")
+        .post(LEASES)
+        .then()
+        .statusCode(400);
+    // CI still names no repository.
+    service("dev-qits-ci")
+        .contentType("application/json")
+        .body(
+            "{\"slotType\":\"CI\",\"ownerRef\":\"run-git\",\"projectId\":\""
+                + project
+                + "\""
+                + named
+                + ",\"spec\":{\"image\":"
+                + "\"registry.qits.wohlben.eu/qits/build-images/ci-slot:2026.1\"}}")
+        .post(LEASES)
+        .then()
+        .statusCode(400)
+        .body("message", equalTo("Only a RELEASE or IMAGE_BUILD lease names a repository"));
+  }
+
+  /**
+   * qits-3952: a from-git build is pinned to no volume's target. Its request's volume sits on
+   * {@code lab}, whose builder a first build of that request fills; a second volume build of it
+   * waits there, and the from-git build is granted on {@code lab-b}.
+   */
+  @Test
+  void anImageBuildFromTheGitHostIsNotPinnedToItsRequestsVolume() throws Exception {
+    UUID lab = connectedLab();
+    TargetRows.memory(lab, 16 * GIB, 8 * GIB);
+    offer(lab, "12000").then().statusCode(200);
+    UUID labB = UUID.randomUUID();
+    TargetRows.target(labB, "lab-b", 4, "client-lab-b", false);
+    TargetRows.memory(labB, 16 * GIB, 8 * GIB);
+    offer(labB, "8000").then().statusCode(200);
+    bearers.grant("Bearer runner-lab-b", "client-lab-b", "qits:target-runner");
+    try (FakeTargetRunner second = FakeTargetRunner.dial(base, "Bearer runner-lab-b")) {
+      second.hello(4, "qits-system-runner-dot-claude-lab");
+      second.await(Ack.class);
+      second.await(Estate.class);
+      TargetRows.workVolume("qits-release", "rel-rr-pin", lab);
+      // The request's first build fills lab's builder: 6000 of its 8192 MB.
+      UUID first =
+          UUID.fromString(
+              imageBuild("rel-rr-pin-first", "rel-rr-pin", "6000")
+                  .then()
+                  .statusCode(201)
+                  .extract()
+                  .path("id"));
+      allocation.pass();
+      assertEquals(LeaseState.GRANTED, TargetRows.reload(first).state);
+      assertEquals(lab, TargetRows.reload(first).targetId);
+
+      UUID pinned =
+          UUID.fromString(
+              imageBuild("rel-rr-pin-volume", "rel-rr-pin", null)
+                  .then()
+                  .statusCode(201)
+                  .extract()
+                  .path("id"));
+      UUID project = UUID.randomUUID();
+      UUID free =
+          UUID.fromString(
+              fromGit(
+                      "rel-rr-pin-git",
+                      project,
+                      repository(project, "qits-ci-service"),
+                      GIT_BUILD,
+                      "")
+                  .then()
+                  .statusCode(201)
+                  .extract()
+                  .path("id"));
+
+      allocation.pass();
+      assertEquals(LeaseState.QUEUED, TargetRows.reload(pinned).state);
+      assertEquals(
+          "target lab's builder has 2192 of 8192 MB free for image builds, not 4000",
+          TargetRows.reload(pinned).detail);
+      assertEquals(LeaseState.GRANTED, TargetRows.reload(free).state);
+      assertEquals(labB, TargetRows.reload(free).targetId);
+      assertEquals(
+          1L,
+          (long) QuarkusTransaction.requiringNew().call(() -> WorkVolume.count()),
+          "the from-git build made no volume of its own");
+    }
+  }
+
   // --- the volume of a release request ---------------------------------------------------------
 
   @Test
