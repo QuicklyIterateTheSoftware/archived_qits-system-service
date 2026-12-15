@@ -51,6 +51,8 @@ class ReleaseLeasesTest {
 
   @Inject WorkVolumes workVolumes;
 
+  @Inject eu.wohlben.qits.system.targets.control.Targets targets;
+
   @Inject ContractBearers bearers;
 
   @TestHTTPResource("/")
@@ -288,26 +290,190 @@ class ReleaseLeasesTest {
     assertEquals(LeaseState.GRANTED, TargetRows.reload(ci).state);
   }
 
+  /**
+   * qits-3950: a 0 MB lease is idle: it runs under the 128m idle limit and holds that of the pool,
+   * and nothing of the memory beside it; every read says so.
+   */
   @Test
-  void checkoutAndDependencyWorkMountsTheVolumeWithNoReleaseMemoryUnderTheFixedLimit()
-      throws Exception {
+  void anIdleLeaseHoldsTheIdleLimitOfThePoolAndEveryReadSaysSo() throws Exception {
     UUID target = connectedLab();
     offer(target, "8000").then().statusCode(200);
     hold("rel-rr-2").then().statusCode(201);
-    UUID all = build("rel-rr-2-build", "rel-rr-2", 8000);
+    UUID most = build("rel-rr-2-build", "rel-rr-2", 7872);
     allocation.pass();
-    assertEquals(LeaseState.GRANTED, TargetRows.reload(all).state);
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(most).state);
 
-    UUID checkout = build("rel-rr-2-checkout", "rel-rr-2", 0);
+    UUID idle = build("rel-rr-2-c1", "rel-rr-2", 0);
     allocation.pass();
-    assertEquals(LeaseState.GRANTED, TargetRows.reload(checkout).state);
-    assertEquals(target, TargetRows.reload(checkout).targetId);
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(idle).state);
+    assertEquals(target, TargetRows.reload(idle).targetId);
     service("dev-qits-release")
-        .get(LEASES + "/" + checkout)
+        .get(LEASES + "/" + idle)
         .then()
         .body("releaseMemory", equalTo(0))
-        .body("spec.limits.memory", equalTo("1g"));
-    admin().get(TARGETS + "/" + target).then().body("releaseMemory.used", equalTo(8000));
+        .body("spec.limits.memory", equalTo("128m"));
+    admin()
+        .get(TARGETS + "/" + target)
+        .then()
+        .body("releaseMemory.used", equalTo(8000))
+        .body("releaseMemory.free", equalTo(0));
+    admin()
+        .get(TARGETS + "/capacity?slotType=release")
+        .then()
+        .statusCode(200)
+        .body("held", equalTo(8000))
+        .body("grantable", equalTo(0));
+
+    // The pool is full, so the next one waits, though the memory beside it is all free.
+    UUID next = build("rel-rr-2-c2", "rel-rr-2", 0);
+    allocation.pass();
+    assertEquals(LeaseState.QUEUED, TargetRows.reload(next).state);
+    assertEquals(
+        "target lab has 0 of 8000 MB of release memory free, not 128",
+        TargetRows.reload(next).detail);
+  }
+
+  /**
+   * qits-3950: a volume goes to the target with the most pool free once what is bound for each is
+   * counted, so requests opened in a burst, before their first container, spread.
+   */
+  @Test
+  void requestsOpenedInABurstSpreadTheirVolumes() throws Exception {
+    UUID alpha = connectedLab();
+    offer(alpha, "8000").then().statusCode(200);
+    UUID beta = UUID.randomUUID();
+    TargetRows.target(beta, "lab2", 4, "client-lab2", false);
+    TargetRows.memory(beta, 16 * GIB, null);
+    bearers.grant("Bearer runner-lab2", "client-lab2", "qits:target-runner");
+    FakeTargetRunner second = FakeTargetRunner.dial(base, "Bearer runner-lab2");
+    try {
+      second.hello(4, "qits-system-runner-dot-claude-lab2");
+      second.await(Ack.class);
+      second.await(Estate.class);
+      offer(beta, "8000").then().statusCode(200);
+
+      // the same 8000 MB free: the name decides, then the volume held there counts against it
+      hold("rel-rr-a").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
+      hold("rel-rr-b").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+      hold("rel-rr-c").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
+      hold("rel-rr-d").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+      // 8000 MB runs two 4000 MB builds at once: each lab holds two requests, the fifth waits
+      hold("rel-rr-e")
+          .then()
+          .statusCode(409)
+          .body("code", equalTo("RELEASE_TARGETS_BUSY"));
+      // one ends, and the waiting one takes its place
+      service("dev-qits-release").delete(VOLUMES + "/rel-rr-b").then().statusCode(202);
+      hold("rel-rr-e").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+      // A volume held and abandoned (no lease ever came) stops holding its place after the grace.
+      hold("rel-rr-f").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+      QuarkusTransaction.requiringNew()
+          .run(
+              () ->
+                  WorkVolume.update(
+                      "createdAt = ?1 where workKey = 'rel-rr-c'",
+                      java.time.Instant.now().minus(java.time.Duration.ofMinutes(11))));
+      hold("rel-rr-f").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
+    } finally {
+      second.close();
+    }
+  }
+
+  /**
+   * qits-3950: on a target that runs one request at once, a volume held and then abandoned holds
+   * its place only for the grace, and one whose request closed (purged) not at all.
+   */
+  @Test
+  void anAbandonedVolumeNeverHoldsATargetsOnlyPlace() throws Exception {
+    UUID lab = connectedLab();
+    offer(lab, "4000").then().statusCode(200);
+    hold("rel-rr-a").then().statusCode(201);
+    hold("rel-rr-b").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // its request closed: the volume is purged and frees the place at once
+    service("dev-qits-release").delete(VOLUMES + "/rel-rr-a").then().statusCode(202);
+    hold("rel-rr-b").then().statusCode(201);
+    hold("rel-rr-c").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // no lease ever came for rel-rr-b: after the grace it no longer counts
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                WorkVolume.update(
+                    "createdAt = ?1 where workKey = 'rel-rr-b'",
+                    java.time.Instant.now().minus(java.time.Duration.ofMinutes(11))));
+    hold("rel-rr-c").then().statusCode(201);
+  }
+
+  /**
+   * qits-3958: no fixed count of requests per target. Each request is sized by the most its steps
+   * held at once, and one that has run no step yet by the median of those that did; a target takes
+   * another while they fit its release memory and its CPUs are not all busy.
+   */
+  @Test
+  void requestsThatHoldLessLetATargetTakeMoreAndBusyCpusTakeNone() throws Exception {
+    UUID lab = connectedLab();
+    offer(lab, "8000").then().statusCode(200);
+    hold("rel-rr-a").then().statusCode(201);
+    hold("rel-rr-b").then().statusCode(201);
+    // Unknown, each counts as one 4000 MB build: the lab is full.
+    hold("rel-rr-c").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // Their steps learned to hold 1000 MB: 8000 MB runs eight such requests.
+    QuarkusTransaction.requiringNew()
+        .run(() -> WorkVolume.update("peakReleaseMemory = 1000 where workKey like 'rel-rr-%'"));
+    for (String key : List.of("rel-rr-c", "rel-rr-d", "rel-rr-e", "rel-rr-f", "rel-rr-g", "rel-rr-h")) {
+      hold(key).then().statusCode(201);
+    }
+    hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    service("dev-qits-release").delete(VOLUMES + "/rel-rr-a").then().statusCode(202);
+    // Every core busy: no request is taken, though one would fit.
+    assertTrue(targets.recordCpu(lab, 4, 4.0), "busy now");
+    hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    assertTrue(targets.recordCpu(lab, 4, 1.5), "free again");
+    assertFalse(targets.recordCpu(lab, 4, 1.0), "still free");
+    hold("rel-rr-i").then().statusCode(201);
+  }
+
+  /**
+   * qits-3950: a request's priority changes. Its owner re-ranks one live lease of it: every live
+   * lease of the request moves to that priority, so its queued work and its growths are re-ranked
+   * at once. Another request's do not. A lease that ended answers 404 and nothing is made.
+   */
+  @Test
+  void reRankingALeaseMovesTheWholeRequestAndNeverMakesALease() {
+    String container = created(release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0"));
+    String image = created(release("dev-qits-release", "rel-rr-7-img", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":100"));
+    String other = created(release("dev-qits-release", "rel-rr-8-c1", ",\"workKey\":\"rel-rr-8\",\"releaseMemory\":0"));
+    priority("dev-qits-release", container, 5).then().statusCode(200).body("priority", equalTo(5));
+    for (String id : List.of(container, image)) {
+      assertEquals(5, TargetRows.reload(UUID.fromString(id)).priority, id);
+    }
+    assertEquals(0, TargetRows.reload(UUID.fromString(other)).priority);
+    priority("dev-qits-release", image, 0).then().statusCode(200);
+    assertEquals(0, TargetRows.reload(UUID.fromString(container)).priority);
+    // Not the owner's: refused, nothing moves.
+    priority("dev-qits-ci", other, 5).then().statusCode(403);
+    assertEquals(0, TargetRows.reload(UUID.fromString(other)).priority);
+    // A lease that ended: 404, and no lease is made for it.
+    service("dev-qits-release").delete(LEASES + "/" + other).then().statusCode(200);
+    long before = TargetRows.leaseCount();
+    priority("dev-qits-release", other, 5).then().statusCode(404);
+    priority("dev-qits-release", UUID.randomUUID().toString(), 5).then().statusCode(404);
+    assertEquals(before, TargetRows.leaseCount());
+    // A repeated create does not re-rank (only this API does).
+    release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0,\"priority\":4")
+        .then()
+        .statusCode(409);
+    assertEquals(0, TargetRows.reload(UUID.fromString(container)).priority);
+  }
+
+  private static Response priority(String clientId, String id, int priority) {
+    return service(clientId)
+        .contentType("application/json")
+        .body("{\"priority\":" + priority + "}")
+        .put(LEASES + "/" + id + "/priority");
+  }
+
+  private static String created(Response response) {
+    return response.then().statusCode(201).extract().path("id");
   }
 
   @Test

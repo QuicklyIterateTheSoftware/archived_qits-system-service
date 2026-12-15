@@ -94,16 +94,27 @@ public interface TargetsConfig {
   /** The RELEASE slot type's settings (qits-3371). */
   interface Release {
     /**
-     * The fixed memory limit of a RELEASE lease that takes no release memory: a checkout or
-     * dependency step. A docker size.
+     * The memory limit of an IMAGE_BUILD lease's client container (qits-3886), and what a release
+     * request opened on a target is expected to need first, for its checkout (qits-3950: {@code
+     * TargetAllocation.pendingReleaseInTransaction}). A docker size.
      */
     String checkoutMemory();
 
     /**
-     * The fixed memory limit of a target's standing release preparer (qits-3601), outside the
-     * release memory. A docker size.
+     * The memory limit of a RELEASE lease at 0 MB, a request container or a preparer with no
+     * command running (qits-3950), and what it holds of the release memory then. Its owner grows
+     * it for each command and gives it back after. A docker size.
      */
-    String preparerMemory();
+    @io.smallrye.config.WithDefault("128m")
+    String idleMemory();
+
+    /**
+     * How long a release volume no lease ever mounted counts toward its target's requests ahead
+     * (qits-3950). Its first container is due well before; after this it stops counting, so a
+     * request that never comes back cannot hold a target's place.
+     */
+    @io.smallrye.config.WithDefault("10m")
+    Duration provisionGrace();
 
     /**
      * The release memory, in MB, of an IMAGE_BUILD lease that names none or 0 (qits-3886): what

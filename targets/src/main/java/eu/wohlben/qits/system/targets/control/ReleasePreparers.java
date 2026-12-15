@@ -26,9 +26,10 @@ import org.jboss.logging.Logger;
  *
  * <p>The owner (the application that holds RELEASE) puts one spec ({@link #put}); this keeps, for
  * every target whose {@code max_release_memory} is above 0, one RELEASE lease with role PREPARER:
- * owner ref {@code preparer-<target id>}, pinned there, 0 MB of release memory (it takes none of
- * the pool), and the fixed limit {@code qits.system.targets.release.preparer-memory} (6144m) charged
- * to the target's memory like any 0 MB RELEASE lease. Its runner restarts it when it dies ({@code
+ * owner ref {@code preparer-<target id>}, pinned there, 0 MB of release memory asked. It has no
+ * standing budget (qits-3950): at 0 MB it runs under {@code release.idle-memory} and holds that,
+ * and its owner grows it for the commands it runs and gives the memory back after, through {@code
+ * PUT /leases/{id}/memory}, like a request's container. Its runner restarts it when it dies ({@code
  * --restart unless-stopped}) and makes it again after a runner or target restart, since the lease
  * stays in the estate. The absent deadline never fails it.
  *
@@ -54,8 +55,8 @@ public class ReleasePreparers {
 
   /**
    * The preparers' spec, from now on: {@code spec} as a RELEASE lease's ({@link LeaseSpecs#require}),
-   * with the preparer's fixed memory limit in place of any it names. Preparers of an older spec are
-   * replaced.
+   * with the idle limit in place of any it names (the lease's MB decide its limit, qits-3950).
+   * Preparers of an older spec are replaced.
    *
    * @throws TargetRefusal 400 for a spec a RELEASE lease cannot have; 403 NOT_YOUR_LEASE when
    *     another application owns the preparers
@@ -201,12 +202,12 @@ public class ReleasePreparers {
         make);
   }
 
-  /** {@code spec} with the preparer's fixed memory limit. */
+  /** {@code spec} with the idle memory limit; the lease's MB replace it while it runs commands. */
   ObjectNode limited(ObjectNode spec) {
     ObjectNode limited = spec.deepCopy();
     JsonNode limits = limited.get("limits");
     ObjectNode bounds = limits instanceof ObjectNode object ? object : limited.putObject("limits");
-    bounds.put("memory", config.release().preparerMemory());
+    bounds.put("memory", config.release().idleMemory());
     return (ObjectNode) LeaseSpecs.canonical(limited);
   }
 }

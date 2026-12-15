@@ -233,6 +233,17 @@ public class Target extends PanacheEntityBase implements CausedRow {
   @Column(name = "memory_pressure_full_avg300")
   public Double memoryPressureFullAvg300;
 
+  /** The node's online CPUs ({@code node.cpuCount}, qits-3958); null when not reported. */
+  @Column(name = "cpu_count")
+  public Integer cpuCount;
+
+  /**
+   * The node's 1-minute load average ({@code node.cpuLoad1}, qits-3958); null when not reported.
+   * Release work waits while it is at least {@link #cpuCount}.
+   */
+  @Column(name = "cpu_load")
+  public Double cpuLoad;
+
   /**
    * The memory placement holds back on this target for the node's own processes, in bytes, set by
    * an operator (qits-2844); null is {@code qits.system.targets.node-memory-reserve}. The platform

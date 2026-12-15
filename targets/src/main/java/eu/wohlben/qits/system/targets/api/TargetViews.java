@@ -315,13 +315,18 @@ public class TargetViews {
   }
 
   /**
-   * A target's release memory (qits-3371): what it offers and what its RELEASE leases take, in MB.
+   * A target's release memory (qits-3371): what it offers and what its RELEASE and IMAGE_BUILD
+   * leases hold, in MB: the same figures placement reads (qits-3950).
    */
   @Schema(name = "TargetReleaseMemory")
   public record ReleaseMemory(
       @Schema(description = "The MB it offers; held back from the memory of every other lease")
           int total,
-      @Schema(description = "The MB its GRANTED, RUNNING and ENDING RELEASE leases take") int used,
+      @Schema(
+              description =
+                  "The MB its GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD leases hold: each"
+                      + " the larger of its MB and its container's memory limit (qits-3950)")
+          int used,
       @Schema(description = "total less used, never below 0") int free) {
 
     static ReleaseMemory of(Integer total, int used) {

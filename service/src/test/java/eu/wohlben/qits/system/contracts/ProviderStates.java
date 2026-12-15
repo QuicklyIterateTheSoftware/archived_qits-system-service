@@ -422,7 +422,10 @@ public class ProviderStates {
    * {@code MAVEN_OPTS} and the secret {@code QITS_TOKEN} in its environment, started with the key
    * {@value #EXEC_KEY} (a start with that key answers it), the runner answering its
    * exec frames: it reports the command RUNNING, cancels it (CANCELLED, exit 143), pages its log
-   * ({@link #EXEC_LOG}) and starts any other. Params as {@link #tenantLease}'s and {@code execId}.
+   * ({@link #EXEC_LOG}) and starts any other. Target {@code lab} offers {@link
+   * #COMMAND_RELEASE_POOL} MB here, so a growth to 9000 MB is one that may run there and waits its
+   * turn; one past the whole pool is refused (qits-3950). Params as {@link #tenantLease}'s and
+   * {@code execId}.
    */
   public static final String A_RELEASE_LEASE_RUNNING_A_COMMAND =
       "a release lease running a command";
@@ -1388,12 +1391,17 @@ public class ProviderStates {
     return setup;
   }
 
+  /** The release memory target {@code lab} offers in {@link #A_RELEASE_LEASE_RUNNING_A_COMMAND}. */
+  static final int COMMAND_RELEASE_POOL = 16000;
+
   /** {@link #A_RELEASE_LEASE_RUNNING_A_COMMAND}. */
   private Setup aReleaseLeaseRunningACommand() {
     Setup setup = tenantLease(RELEASES, LeaseState.RUNNING);
     QuarkusTransaction.requiringNew()
         .run(
             () -> {
+              Lease lease = Lease.findById(UUID.fromString(LEASE_ID));
+              Target.<Target>findById(lease.targetId).maxReleaseMemory = COMMAND_RELEASE_POOL;
               eu.wohlben.qits.system.targets.entity.LeaseExec row =
                   new eu.wohlben.qits.system.targets.entity.LeaseExec();
               row.id = UUID.fromString(EXEC_ID);

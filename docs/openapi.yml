@@ -201,19 +201,25 @@ components:
           format: int32
           description: "The MB of release memory a RELEASE lease takes (qits-3371);\
             \ required on one, refused on any other type. Its container's memory limit\
-            \ becomes this many MB. 0 is a checkout or dependency step: it takes no\
-            \ release memory and runs under the fixed qits.system.targets.release.checkout-memory\
-            \ limit. On an IMAGE_BUILD lease (qits-3886) it is what the build takes\
-            \ of the target's shared builder as well: absent or 0 is qits.system.targets.release.image-build-memory\
+            \ becomes this many MB. 0 is idle: it runs under the small qits.system.targets.release.idle-memory\
+            \ limit (128m) and holds that much of the target's release memory (qits-3950:\
+            \ a lease holds the larger of its MB and its limit); its owner grows it\
+            \ for each command. On an IMAGE_BUILD lease (qits-3886) it is what the\
+            \ build takes of the target's shared builder as well: absent or 0 is qits.system.targets.release.image-build-memory\
             \ (4000), and the lease waits while the builder's image builds would exceed\
             \ its memory"
         repository:
           $ref: "#/components/schemas/LeaseRepository"
           description: "The repository a RELEASE lease is for (qits-3545): {projectId,\
-            \ name}. Refused on any other type, and unless projectId is the lease's\
-            \ own (403 REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's\
-            \ objects from the node git mirror into the lease, read-only, at /qits-node-git/<projectId>/<name>.git/objects,\
-            \ when the mirror holds it"
+            \ name}. Refused on any other type but IMAGE_BUILD, and unless projectId\
+            \ is the lease's own (403 REPOSITORY_NOT_IN_PROJECT). The runner then\
+            \ mounts that repository's objects from the node git mirror into the lease,\
+            \ read-only, at /qits-node-git/<projectId>/<name>.git/objects, when the\
+            \ mirror holds it. On an IMAGE_BUILD lease (qits-3952) it builds from\
+            \ the git host: the spec env names QITS_IMAGE_BUILD_GIT_URL, QITS_IMAGE_BUILD_GIT_SHA\
+            \ and QITS_IMAGE_BUILD_GIT_TOKEN, imageBuild names no worktree or outputDir,\
+            \ and the work volume does not pin it: it goes to any release target with\
+            \ builder room and release memory"
           type: object
         imageBuild:
           $ref: "#/components/schemas/JsonNode"
@@ -926,8 +932,10 @@ components:
         spec:
           $ref: "#/components/schemas/JsonNode"
           description: "LeaseSpec{image, env, user, limits} as a RELEASE lease's;\
-            \ its memory limit is replaced by qits.system.targets.release.preparer-memory\
-            \ (6144m). Without QITS_RELEASE_STEP the preparer is held open for commands"
+            \ its memory limit is replaced by qits.system.targets.release.idle-memory\
+            \ (128m), and its owner grows it for each command with PUT /leases/{id}/memory\
+            \ (qits-3950). Without QITS_RELEASE_STEP the preparer is held open for\
+            \ commands"
           type: object
     RegisterTargetRequest:
       type: object
@@ -1095,6 +1103,15 @@ components:
           type: string
         updatedAt:
           type: string
+    SetLeasePriorityRequest:
+      type: object
+      required:
+      - priority
+      properties:
+        priority:
+          type: integer
+          format: int32
+          description: "The lease's priority from now on, higher first"
     SlotCounts:
       type: object
       properties:
@@ -1558,7 +1575,9 @@ components:
         used:
           type: integer
           format: int32
-          description: "The MB its GRANTED, RUNNING and ENDING RELEASE leases take"
+          description: "The MB its GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD\
+            \ leases hold: each the larger of its MB and its container's memory limit\
+            \ (qits-3950)"
         free:
           type: integer
           format: int32
@@ -2235,11 +2254,12 @@ paths:
         - qits:desk-admin
   /system/api/leases/{id}/memory:
     put:
-      summary: "Resize a RELEASE lease's memory in place (qits-3601): a smaller size\
-        \ at once; a larger one when its target's release memory has room, in the\
-        \ queue with the QUEUED RELEASE leases, while the lease keeps RUNNING with\
-        \ what it holds. The runner applies the new limit to the running container;\
-        \ it is never recreated for it"
+      summary: "Resize a RELEASE lease's memory in place, a request container's or\
+        \ a preparer's (qits-3601, qits-3950): a smaller size at once; a larger one\
+        \ when its target's release memory has room, in the queue with the QUEUED\
+        \ RELEASE leases, oldest first, while the lease keeps RUNNING with what it\
+        \ holds. The runner applies the new limit to the running container; it is\
+        \ never recreated for it"
       operationId: resizeLeaseMemory
       parameters:
       - name: id
@@ -2268,8 +2288,50 @@ paths:
         "404":
           description: No such lease
         "409":
-          description: "NOT_A_RELEASE_LEASE; LEASE_IS_PREPARER: a preparer's memory\
-            \ is fixed; LEASE_NOT_RUNNING: the lease is past running"
+          description: "NOT_A_RELEASE_LEASE; RELEASE_MEMORY_NEVER_FITS: a growth larger\
+            \ than its target's whole release memory, which never runs there; LEASE_NOT_RUNNING:\
+            \ the lease is past running"
+        "401":
+          description: Not Authorized
+      tags:
+      - Lease Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+  /system/api/leases/{id}/priority:
+    put:
+      summary: "Re-rank a live release lease, and with it every live lease of its\
+        \ release request (its rel- work key), as the request's priority changes (qits-3950).\
+        \ Queued work and waiting growths move at once; nothing that runs is stopped,\
+        \ and no lease is made"
+      operationId: setLeasePriority
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetLeasePriorityRequest"
+        required: true
+      responses:
+        "200":
+          description: "The lease, at its new priority"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Lease"
+        "400":
+          description: priority is missing
+        "403":
+          description: NOT_YOUR_LEASE
+        "404":
+          description: "No such lease, or it is past running: nothing to re-rank"
+        "409":
+          description: NOT_A_RELEASE_LEASE
         "401":
           description: Not Authorized
       tags:
@@ -4332,7 +4394,9 @@ paths:
           description: "NOT_A_TENANT, or SLOT_TYPE_NOT_YOURS: not a RELEASE tenant"
         "409":
           description: "WORK_VOLUME_PURGING: the volume is being purged; NO_RELEASE_TARGET:\
-            \ no available target offers release memory"
+            \ no available target offers release memory; RELEASE_TARGETS_BUSY: every\
+            \ release target holds as many requests as it runs at once, so ask again\
+            \ later"
         "401":
           description: Not Authorized
       tags:
@@ -4342,4 +4406,4 @@ paths:
         - qits:system
 info:
   title: qits-platform-system API
-  version: 2026.1210.224511
+  version: 2026.1214.211847
