@@ -181,6 +181,8 @@ public class TargetAllocation {
     Map<UUID, WorkVolume> volumes = new HashMap<>();
     List<Request> requests = new ArrayList<>();
     List<Lease> changed = new ArrayList<>();
+    // qits-3950: the release runs, their order keys and what each running one keeps.
+    Runs runs = runsInTransaction();
     for (Lease lease : queue) {
       leases.put(lease.id, lease);
       UUID pinned = lease.pinTargetId;
@@ -198,7 +200,7 @@ public class TargetAllocation {
           pinned = volume.targetId;
         }
       }
-      requests.add(requestOf(lease, pinned));
+      requests.add(runs.order(lease, requestOf(lease, pinned)));
     }
     Map<UUID, Lease> grows = new HashMap<>();
     for (Lease lease : growing) {
@@ -224,14 +226,17 @@ public class TargetAllocation {
         continue;
       }
       grows.put(lease.id, lease);
-      requests.add(growthOf(lease, poolHoldOf(lease), wanted));
+      requests.add(runs.order(lease, growthOf(lease, poolHoldOf(lease), wanted)));
     }
-    List<Decision> decisions = SlotAllocator.allocate(slots, requests);
+    List<Decision> decisions = SlotAllocator.allocate(slots, requests, runs.keeps());
     Set<UUID> granted = new LinkedHashSet<>();
     Instant now = Instant.now();
     for (Decision decision : decisions) {
       Lease grown = grows.get(decision.leaseId());
       if (grown != null) {
+        if (decision.granted()) {
+          runs.peak(grown, poolHoldAt(grown.releaseMemoryRequested));
+        }
         if (grew(grown, decision, poolHoldAt(grown.releaseMemoryRequested))) {
           changed.add(grown);
           if (decision.granted()) {
@@ -248,6 +253,7 @@ public class TargetAllocation {
         continue;
       }
       Target target = byId.get(decision.targetId());
+      runs.peak(lease, requestOf(lease, target.id).poolHold());
       lease.state = LeaseState.GRANTED;
       lease.targetId = target.id;
       lease.grantedAt = now;
@@ -268,6 +274,108 @@ public class TargetAllocation {
       granted.add(target.id);
     }
     return new Outcome(decisions, changed, granted);
+  }
+
+  /**
+   * The release runs as a pass sees them (qits-3950). A run is one release request: the work of a
+   * {@code rel-} work key with a volume. Its order key is when its volume was held — the request's
+   * start, as a target admits only as many requests as it runs at once ({@link
+   * #volumeTargetInTransaction}). A run that runs, one with a live lease, keeps on its volume's
+   * target what its next step may need: the most one of its leases held there so far ({@link
+   * WorkVolume#peakReleaseMemory}), at least {@code release.image-build-memory}, less what it holds
+   * there now. {@code oldest} is, per target, the start of the oldest run that runs there: the key
+   * of the preparer's growths, whose commands are every run's checkouts.
+   */
+  final class Runs {
+    private final Map<String, WorkVolume> volumes;
+    private final List<SlotAllocator.RunKeep> keeps;
+    private final Map<UUID, Instant> oldest;
+
+    Runs(
+        Map<String, WorkVolume> volumes,
+        List<SlotAllocator.RunKeep> keeps,
+        Map<UUID, Instant> oldest) {
+      this.volumes = volumes;
+      this.keeps = keeps;
+      this.oldest = oldest;
+    }
+
+    List<SlotAllocator.RunKeep> keeps() {
+      return keeps;
+    }
+
+    /** {@code request} of {@code lease} with its order key. */
+    Request order(Lease lease, Request request) {
+      if (lease.preparer()) {
+        Instant first = lease.targetId == null ? null : oldest.get(lease.targetId);
+        return first == null ? request : request.forRun(null, first);
+      }
+      WorkVolume volume = volumeOf(lease);
+      return volume == null ? request : request.forRun(runOf(lease), volume.createdAt);
+    }
+
+    /** Records that one lease of {@code lease}'s run holds {@code mb} now. */
+    void peak(Lease lease, int mb) {
+      WorkVolume volume = volumeOf(lease);
+      if (volume != null && mb > volume.peakReleaseMemory) {
+        volume.peakReleaseMemory = mb;
+      }
+    }
+
+    private WorkVolume volumeOf(Lease lease) {
+      String run = runOf(lease);
+      return run == null ? null : volumes.get(run);
+    }
+  }
+
+  /** The run of {@code lease}: its owner and {@code rel-} work key, else null. */
+  static String runOf(Lease lease) {
+    if (lease.slotType == null
+        || !lease.slotType.usesReleaseMemory()
+        || lease.preparer()
+        || lease.workKey == null
+        || !lease.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+      return null;
+    }
+    return lease.ownerApp + "/" + lease.workKey;
+  }
+
+  /** {@link Runs} now, inside the caller's transaction. */
+  Runs runsInTransaction() {
+    Map<String, WorkVolume> volumes = new HashMap<>();
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+      if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+        volumes.put(volume.ownerApp + "/" + volume.workKey, volume);
+      }
+    }
+    Map<String, Integer> held = new HashMap<>();
+    Set<String> running = new java.util.HashSet<>();
+    for (Lease lease :
+        Lease.<Lease>list(
+            "targetId is not null and state in ?1 and slotType in ?2",
+            LeaseState.OCCUPYING,
+            RELEASE_TYPES)) {
+      String run = runOf(lease);
+      WorkVolume volume = run == null ? null : volumes.get(run);
+      if (volume == null) {
+        continue;
+      }
+      running.add(run);
+      if (lease.targetId.equals(volume.targetId)) {
+        held.merge(run, poolHoldOf(lease), Integer::sum);
+      }
+    }
+    int floor = Math.max(0, config.release().imageBuildMemory());
+    List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
+    Map<UUID, Instant> oldest = new HashMap<>();
+    for (String run : running) {
+      WorkVolume volume = volumes.get(run);
+      int keep = Math.max(0, Math.max(volume.peakReleaseMemory, floor) - held.getOrDefault(run, 0));
+      keeps.add(new SlotAllocator.RunKeep(volume.targetId, run, volume.createdAt, keep));
+      oldest.merge(
+          volume.targetId, volume.createdAt, (a, b) -> a.isBefore(b) ? a : b);
+    }
+    return new Runs(volumes, keeps, oldest);
   }
 
   /**

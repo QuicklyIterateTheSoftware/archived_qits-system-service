@@ -774,4 +774,208 @@ class ReleaseAllocatorTest {
     assertFalse(decisions.get(0).granted());
     assertTrue(decisions.get(1).granted(), "beta's pool is its own");
   }
+
+  /**
+   * One release run of {@link #runsInOrder}: its home target, its start, its steps ({mb, 1 for an
+   * image build}), what its container holds, its running step and its image build's lease.
+   */
+  private static final class Run {
+    final String name;
+    final UUID home;
+    final Instant startedAt;
+    final UUID container = UUID.randomUUID();
+    final java.util.ArrayDeque<int[]> todo = new java.util.ArrayDeque<>();
+    int held = IDLE;
+    int peak;
+    UUID imageLease;
+    UUID imageOn;
+    int imageMb;
+    int[] running; // {mb, passes left}
+    int gap;
+    Instant askedAt;
+    // the pass its first step was granted, and the pass its last step ended (its memory free from
+    // that pass on: a grant in the same pass comes after it)
+    int firstPass = -1;
+    int lastPass = -1;
+
+    Run(String name, UUID home, Instant startedAt) {
+      this.name = name;
+      this.home = home;
+      this.startedAt = startedAt;
+    }
+
+    boolean done() {
+      return todo.isEmpty() && running == null;
+    }
+
+    String run() {
+      return "qits-release/rel-" + name;
+    }
+  }
+
+  /**
+   * Release runs, in passes, as qits-release asks for their work: one step at a time, each after a
+   * pass of nothing (the gap between two steps, while the next is not asked yet). A container step
+   * is a growth of the run's container on its home target; an image build is a lease of its own,
+   * unpinned when {@code unpinned}. Each step runs 2 passes. Every run that runs keeps what its
+   * next step may need ({@code max(peak, 4000)} less what it holds at home), as {@code
+   * TargetAllocation.runsInTransaction} computes it.
+   */
+  private static void runsInOrder(Map<UUID, Integer> pools, List<Run> runs, boolean unpinned) {
+    Map<UUID, Run> byLease = new java.util.HashMap<>();
+    Instant clock = T0.plusSeconds(3600);
+    for (int pass = 0; pass < 1000 && !runs.stream().allMatch(Run::done); pass++) {
+      for (Run run : runs) {
+        if (run.running != null && --run.running[1] <= 0) {
+          run.running = null;
+          run.held = IDLE;
+          run.imageLease = null;
+          run.imageOn = null;
+          run.imageMb = 0;
+          run.gap = 1;
+          run.lastPass = pass;
+        } else if (run.running == null && run.gap > 0) {
+          run.gap--;
+        }
+      }
+      List<Request> queue = new ArrayList<>();
+      for (Run run : runs) {
+        if (run.running != null || run.gap > 0 || run.todo.isEmpty()) {
+          continue;
+        }
+        if (run.askedAt == null) {
+          clock = clock.plusSeconds(1);
+          run.askedAt = clock;
+        }
+        int[] next = run.todo.peek();
+        Request ask;
+        if (next[1] == 1) {
+          if (run.imageLease == null) {
+            run.imageLease = UUID.randomUUID();
+          }
+          byLease.put(run.imageLease, run);
+          ask =
+              new Request(
+                  run.imageLease, SlotType.IMAGE_BUILD, 0, run.askedAt,
+                  unpinned ? null : run.home, next[0] * MB, null, false, next[0]);
+        } else {
+          byLease.put(run.container, run);
+          ask = growth(run.container, run.home, run.held, next[0], run.askedAt);
+        }
+        queue.add(ask.forRun(run.run(), run.startedAt));
+      }
+      List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
+      for (Run run : runs) {
+        if (!run.done()) {
+          int atHome = run.held + (run.home.equals(run.imageOn) ? run.imageMb : 0);
+          keeps.add(
+              new SlotAllocator.RunKeep(
+                  run.home, run.run(), run.startedAt, Math.max(0, Math.max(run.peak, 4000) - atHome)));
+        }
+      }
+      List<TargetSlots> slots = new ArrayList<>();
+      for (Map.Entry<UUID, Integer> pool : pools.entrySet()) {
+        int used = 0;
+        for (Run run : runs) {
+          if (!run.done() && run.home.equals(pool.getKey())) {
+            used += run.held;
+          }
+          if (pool.getKey().equals(run.imageOn)) {
+            used += run.imageMb;
+          }
+        }
+        assertTrue(used <= pool.getValue(), "pass " + pass + ": " + used + " MB held");
+        slots.add(target(pool.getKey(), pool.getKey().toString(), 3, pool.getValue(), used));
+      }
+      for (Decision decision : SlotAllocator.allocate(slots, queue, keeps)) {
+        Run run = byLease.get(decision.leaseId());
+        if (!decision.granted()) {
+          continue;
+        }
+        int[] step = run.todo.poll();
+        if (step[1] == 1) {
+          run.imageOn = decision.targetId();
+          run.imageMb = step[0];
+        } else {
+          run.held = step[0];
+        }
+        run.peak = Math.max(run.peak, step[0]);
+        run.running = new int[] {step[0], 2};
+        run.askedAt = null;
+        if (run.firstPass < 0) {
+          run.firstPass = pass;
+        }
+      }
+    }
+    for (Run run : runs) {
+      assertTrue(run.done(), run.name + " never ended");
+    }
+  }
+
+  private static Run runOf(String name, UUID home, int startedSecond) {
+    Run run = new Run(name, home, T0.plusSeconds(startedSecond));
+    run.todo.add(new int[] {6000, 0}); // build and test
+    run.todo.add(new int[] {6000, 1}); // image build
+    run.todo.add(new int[] {6000, 0}); // publish
+    return run;
+  }
+
+  @Test
+  void aRunThatStartedFirstRunsToItsEndBeforeAnyRunAfterIt() {
+    // qits-3950, 2026-12-15: three requests started in order on 10000 MB, each a 6000 MB build,
+    // a 6000 MB image build and a 6000 MB publish. Only one 6000 MB step fits at once. Request 1
+    // runs from its build to its publish with no step of 2 or 3 between its steps, even in the gaps
+    // between them; then 2; then 3. The newer runs ask first, and it changes nothing.
+    Run one = runOf("rr-1", A, 1);
+    Run two = runOf("rr-2", A, 2);
+    Run three = runOf("rr-3", A, 3);
+    runsInOrder(Map.of(A, 10000), List.of(three, two, one), false);
+    assertTrue(one.lastPass <= two.firstPass, "2 ran before 1 ended: " + one.lastPass + "/" + two.firstPass);
+    assertTrue(two.lastPass <= three.firstPass, "3 ran before 2 ended: " + two.lastPass + "/" + three.firstPass);
+  }
+
+  @Test
+  void anUnpinnedImageBuildOfAnOlderRunGoesFirstOnEveryTarget() {
+    // Two targets of 8000 MB, runs 1 and 3 at home on A and run 2 on B; image builds go to any
+    // target. Each run still ends before a run that started after it on the same target takes the
+    // memory its next step needs, and all of it ends.
+    Run one = runOf("rr-1", A, 1);
+    Run two = runOf("rr-2", B, 2);
+    Run three = runOf("rr-3", A, 3);
+    Map<UUID, Integer> pools = new java.util.LinkedHashMap<>();
+    pools.put(A, 8000);
+    pools.put(B, 8000);
+    runsInOrder(pools, List.of(three, two, one), true);
+    assertTrue(one.lastPass <= three.firstPass, "3 ran before 1 ended: " + one.lastPass + "/" + three.firstPass);
+  }
+
+  @Test
+  void aWaitingImageBuildOfAnOlderRunTakesTheNextFreeMemoryOnAnyTarget() {
+    // A has 2000 MB open, B 3000. Run 2's image build (6000) was asked first, run 1's (6000) after
+    // it, and run 3's (3000) last; none fits. Run 1 started first: it goes first, and what it waits
+    // for on B (the most open) is held back from 2 and 3.
+    Request two =
+        new Request(UUID.randomUUID(), SlotType.IMAGE_BUILD, 0, T0.plusSeconds(10), null, 6000 * MB, null, false, 6000)
+            .forRun("rr-2", T0.plusSeconds(2));
+    Request one =
+        new Request(UUID.randomUUID(), SlotType.IMAGE_BUILD, 0, T0.plusSeconds(11), null, 6000 * MB, null, false, 6000)
+            .forRun("rr-1", T0.plusSeconds(1));
+    Request three =
+        new Request(UUID.randomUUID(), SlotType.IMAGE_BUILD, 0, T0.plusSeconds(12), null, 3000 * MB, null, false, 3000)
+            .forRun("rr-3", T0.plusSeconds(3));
+    List<Decision> first =
+        SlotAllocator.allocate(
+            List.of(target(A, "alpha", 3, 8000, 6000), target(B, "beta", 3, 8000, 5000)),
+            List.of(two, three, one));
+    assertEquals(List.of(one.leaseId(), two.leaseId(), three.leaseId()), first.stream().map(Decision::leaseId).toList());
+    assertTrue(first.stream().noneMatch(Decision::granted), first.toString());
+    // B frees: run 1's build takes it, though run 2's was asked first.
+    List<Decision> next =
+        SlotAllocator.allocate(
+            List.of(target(A, "alpha", 3, 8000, 6000), target(B, "beta", 3, 8000, 0)),
+            List.of(two, three, one));
+    assertEquals(B, next.get(0).targetId());
+    assertFalse(next.get(1).granted(), next.toString());
+    assertFalse(next.get(2).granted(), "run 3 passed run 2, which waits for B: " + next);
+  }
 }

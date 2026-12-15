@@ -160,8 +160,10 @@ class ImageBuildPlacementTest {
   @Test
   void sixGitImageBuildsRunThreeAtOnceOnePerTargetAndTheRestFollowInOrder() throws Exception {
     UUID alpha = releaseTarget("alpha");
+    // Six volumes on one target: more than it admits at once since qits-3950, so they are made as
+    // rows, the oldest request first.
     for (int i = 1; i <= 6; i++) {
-      hold("rel-rr-" + i, alpha);
+      TargetRows.workVolume("qits-release", "rel-rr-" + i, alpha);
     }
     UUID beta = releaseTarget("beta");
     UUID gamma = releaseTarget("gamma");

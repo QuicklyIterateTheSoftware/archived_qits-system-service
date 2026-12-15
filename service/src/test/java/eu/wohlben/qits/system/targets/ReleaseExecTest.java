@@ -752,6 +752,61 @@ class ReleaseExecTest {
     operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(128 + 6000 + 1000));
   }
 
+  /** A held work volume of {@code workKey} on the target, held at {@code at}: a run's start. */
+  private void volume(String workKey, Instant at) {
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              eu.wohlben.qits.system.targets.entity.WorkVolume volume =
+                  new eu.wohlben.qits.system.targets.entity.WorkVolume();
+              volume.ownerApp = "qits-release";
+              volume.workKey = workKey;
+              volume.targetId = target;
+              volume.volumeName = "qits-work-" + workKey;
+              volume.createdAt = at;
+              volume.persist();
+            });
+  }
+
+  @Test
+  void aRequestThatStartedFirstKeepsItsTurnBetweenItsSteps() throws Exception {
+    // qits-3950: 10000 MB, two requests started in order, each running 6000 MB steps. When 1's step
+    // ends, the memory its next step needs stays its own: 2 waits until 1 runs nothing more.
+    offer(target, 10000);
+    connect();
+    Instant now = Instant.now();
+    volume("rel-rr-1", now.minusSeconds(60));
+    volume("rel-rr-2", now.minusSeconds(30));
+    UUID one = running(0, "rel-rr-1");
+    UUID two = running(0, "rel-rr-2");
+    resize(one, 6000).then().statusCode(200);
+    await(() -> Integer.valueOf(6000).equals(TargetRows.reload(one).releaseMemory), "1 grows");
+    resize(two, 6000).then().statusCode(200);
+    allocation.pass();
+    assertEquals(0, TargetRows.reload(two).releaseMemory);
+    assertEquals(
+        6000,
+        QuarkusTransaction.requiringNew()
+            .call(
+                () ->
+                    eu.wohlben.qits.system.targets.entity.WorkVolume.<eu.wohlben.qits.system.targets
+                                .entity.WorkVolume>
+                            findById(
+                                new eu.wohlben.qits.system.targets.entity.WorkVolume.Key(
+                                    "qits-release", "rel-rr-1"))
+                        .peakReleaseMemory));
+    // 1's step ends; its next is not asked yet. 2 still waits: 1 keeps 6000 less its idle 128.
+    resize(one, 0).then().statusCode(200);
+    allocation.pass();
+    allocation.pass();
+    assertEquals(0, TargetRows.reload(two).releaseMemory, "2 took the memory 1's next step needs");
+    // 1 runs nothing more: its container ends, and 2 grows.
+    QuarkusTransaction.requiringNew()
+        .run(() -> Lease.<Lease>findById(one).state = LeaseState.ENDED);
+    allocation.pass();
+    await(() -> Integer.valueOf(6000).equals(TargetRows.reload(two).releaseMemory), "then 2 grows");
+  }
+
   @Test
   void onTheLaptopACheckoutRunsBesideASixGigabyteStepAndFourteenNeverFit() throws Exception {
     // qits-3950: qits-laptop's 13000 MB, its preparer and a request's container idle.

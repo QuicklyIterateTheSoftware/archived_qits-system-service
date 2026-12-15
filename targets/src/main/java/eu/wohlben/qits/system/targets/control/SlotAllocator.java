@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -555,7 +556,9 @@ public final class SlotAllocator {
    * A queued lease. {@code pinnedTo} is its pin or its work volume's target, else null; {@code
    * chargeBytes} its {@code spec.limits.memory} ({@link DockerSizes#charge}); {@code avoiding} the
    * target it would rather not land on, else null — ignored when it is pinned; {@code releaseUnits}
-   * the MB of release memory a RELEASE lease takes (qits-3371), 0 on any other.
+   * the MB of release memory a RELEASE lease takes (qits-3371), 0 on any other. {@code run} names
+   * the release request a release-type ask works for, and {@code runStartedAt} when that request
+   * started (qits-3950): its order key. Both null for any other ask.
    */
   public record Request(
       UUID leaseId,
@@ -566,10 +569,40 @@ public final class SlotAllocator {
       long chargeBytes,
       UUID avoiding,
       boolean builds,
-      int releaseUnits) {
+      int releaseUnits,
+      String run,
+      Instant runStartedAt) {
 
     public Request {
       releaseUnits = Math.max(0, releaseUnits);
+    }
+
+    /** A request of no release run. */
+    public Request(
+        UUID leaseId,
+        SlotType type,
+        int priority,
+        Instant requestedAt,
+        UUID pinnedTo,
+        long chargeBytes,
+        UUID avoiding,
+        boolean builds,
+        int releaseUnits) {
+      this(
+          leaseId, type, priority, requestedAt, pinnedTo, chargeBytes, avoiding, builds,
+          releaseUnits, null, null);
+    }
+
+    /** This request, as work of the release run {@code run} that started at {@code startedAt}. */
+    public Request forRun(String run, Instant startedAt) {
+      return new Request(
+          leaseId, type, priority, requestedAt, pinnedTo, chargeBytes, avoiding, builds,
+          releaseUnits, run, startedAt);
+    }
+
+    /** When it goes in the queue: its run's start, else when it was asked. */
+    public Instant orderedAt() {
+      return runStartedAt != null ? runStartedAt : requestedAt;
     }
 
     /**
@@ -636,17 +669,39 @@ public final class SlotAllocator {
     }
   }
 
-  /** The queue's order: priority desc, requested_at asc, lease id. */
+  /**
+   * The queue's order: priority desc, then the order key (qits-3950: a release run's start, so
+   * every ask of a run that started earlier goes first, whenever it was asked; else
+   * requested_at), then requested_at, then the lease id.
+   */
   public static final Comparator<Request> QUEUE_ORDER =
       Comparator.comparingInt((Request r) -> -r.priority())
+          .thenComparing(Request::orderedAt, Comparator.nullsLast(Comparator.naturalOrder()))
           .thenComparing(Request::requestedAt, Comparator.nullsLast(Comparator.naturalOrder()))
           .thenComparing(Request::leaseId);
+
+  /**
+   * A release run that runs on {@code target}, its work volume's (qits-3950): it started at {@code
+   * startedAt} and keeps {@code keepMb} more of the target's release memory for its next step than
+   * it holds now. No ask of a run that started after it may take that.
+   */
+  public record RunKeep(UUID target, String run, Instant startedAt, int keepMb) {}
 
   /**
    * One pass over {@code queue}, in {@link #QUEUE_ORDER}: a decision per request, in that order.
    */
   public static List<Decision> allocate(List<TargetSlots> targets, List<Request> queue) {
-    return place(stateOf(targets), queue);
+    return allocate(targets, queue, List.of());
+  }
+
+  /**
+   * {@link #allocate} with the release runs that run now (qits-3950): an ask of a run sees, on each
+   * target, the release memory less what every run that started before it keeps there ({@link
+   * RunKeep}). A run's own asks use what it keeps.
+   */
+  public static List<Decision> allocate(
+      List<TargetSlots> targets, List<Request> queue, List<RunKeep> runs) {
+    return place(stateOf(targets), queue, runs);
   }
 
   /** The targets by id, in their order: the state a pass grants into. */
@@ -660,22 +715,110 @@ public final class SlotAllocator {
 
   /** {@link #allocate}'s pass over {@code state}, which each grant updates in place. */
   private static List<Decision> place(Map<UUID, TargetSlots> state, List<Request> queue) {
+    return place(state, queue, List.of());
+  }
+
+  private static List<Decision> place(
+      Map<UUID, TargetSlots> state, List<Request> queue, List<RunKeep> runs) {
     List<Request> ordered = new ArrayList<>(queue);
     ordered.sort(QUEUE_ORDER);
+    // What each run still keeps, by target and run: its own grants this pass use it up.
+    Map<UUID, Map<String, int[]>> keeps = new HashMap<>();
+    Map<UUID, Map<String, Instant>> starts = new HashMap<>();
+    for (RunKeep run : runs) {
+      if (run.keepMb() > 0 && run.target() != null && run.run() != null) {
+        keeps.computeIfAbsent(run.target(), t -> new HashMap<>())
+            .put(run.run(), new int[] {run.keepMb()});
+        starts.computeIfAbsent(run.target(), t -> new HashMap<>()).put(run.run(), run.startedAt());
+      }
+    }
     List<Decision> decisions = new ArrayList<>();
     for (Request request : ordered) {
-      Decision decision = decide(state, request);
+      Map<UUID, TargetSlots> view = viewFor(state, request, keeps, starts);
+      Decision decision = decide(view, request);
       if (decision.granted()) {
         state.computeIfPresent(decision.targetId(), (id, target) -> target.plus(request));
-      } else if (waitsForPool(state.get(request.pinnedTo()), request)) {
-        // qits-3950: what it waits for is held back from every ask behind it on that target.
-        state.computeIfPresent(
-            request.pinnedTo(),
-            (id, target) -> target.withRelease(target.release().reserving(request.poolHold())));
+        int[] own =
+            request.run() == null
+                ? null
+                : keeps.getOrDefault(decision.targetId(), Map.of()).get(request.run());
+        if (own != null) {
+          own[0] = Math.max(0, own[0] - request.poolHold());
+        }
+      } else {
+        UUID waitsOn = waitsOn(view, request);
+        if (waitsOn != null) {
+          // qits-3950: what it waits for is held back from every ask behind it on that target.
+          state.computeIfPresent(
+              waitsOn,
+              (id, target) -> target.withRelease(target.release().reserving(request.poolHold())));
+        }
       }
       decisions.add(decision);
     }
     return decisions;
+  }
+
+  /**
+   * The targets as {@code request} sees them (qits-3950): an ask of a release run sees on each
+   * target its release memory less what every run that started before it keeps there. Any other
+   * ask sees the targets as they are. The preparer's asks name no run: they see what is there.
+   */
+  private static Map<UUID, TargetSlots> viewFor(
+      Map<UUID, TargetSlots> state,
+      Request request,
+      Map<UUID, Map<String, int[]>> keeps,
+      Map<UUID, Map<String, Instant>> starts) {
+    if (!request.type().usesReleaseMemory() || request.run() == null || keeps.isEmpty()) {
+      return state;
+    }
+    Map<UUID, TargetSlots> view = null;
+    for (Map.Entry<UUID, Map<String, int[]>> on : keeps.entrySet()) {
+      int older = 0;
+      for (Map.Entry<String, int[]> run : on.getValue().entrySet()) {
+        Instant started = starts.get(on.getKey()).get(run.getKey());
+        if (!run.getKey().equals(request.run())
+            && started != null
+            && request.runStartedAt() != null
+            && started.isBefore(request.runStartedAt())) {
+          older += run.getValue()[0];
+        }
+      }
+      TargetSlots target = state.get(on.getKey());
+      if (older > 0 && target != null) {
+        if (view == null) {
+          view = new LinkedHashMap<>(state);
+        }
+        view.put(on.getKey(), target.withRelease(target.release().reserving(older)));
+      }
+    }
+    return view == null ? state : view;
+  }
+
+  /**
+   * Where {@code request}, which was not granted, waits for release memory alone (qits-3950): its
+   * pin or volume's target; for an unpinned ask of a release run, the target where the most is
+   * open, so a run's image build that waits holds its turn on every target's next free memory
+   * against the runs after it. Null when it waits for nothing it could hold back.
+   */
+  private static UUID waitsOn(Map<UUID, TargetSlots> view, Request request) {
+    if (request.pinnedTo() != null) {
+      return waitsForPool(view.get(request.pinnedTo()), request) ? request.pinnedTo() : null;
+    }
+    if (request.run() == null || !request.type().usesReleaseMemory()) {
+      return null;
+    }
+    TargetSlots best = null;
+    for (TargetSlots target : view.values()) {
+      if (target.id().equals(request.avoiding())
+          || !waitsForPool(target, request)) {
+        continue;
+      }
+      if (best == null || target.release().open() > best.release().open()) {
+        best = target;
+      }
+    }
+    return best == null ? null : best.id();
   }
 
   /**
