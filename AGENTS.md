@@ -302,7 +302,9 @@ every live lease of that work and every RELEASE or IMAGE_BUILD lease on it but i
 FAILs the RUNNING commands of that work. A hold or a lease of lost work answers 409
 `WORK_VOLUME_LOST`; the owner's purge deletes a lost row at once, whatever its leases, so its next
 hold lands on an online target. `purgesOf` carries the lost volumes, so the returning runner removes
-them, and `onVolumes` reaps their rows. Lost rows count nowhere in placement. `OfflineTargetsTest`
+them, and `onVolumes` reaps their rows. Lost rows count nowhere in placement. A volume's name is
+derived from work key and target, so a hold skips a target still holding a lost row of that key,
+and `purgesOf` never names a volume a live row holds: never purge a volume in use. `OfflineTargetsTest`
 holds it.
 
 **A purge is refused only while a placed lease holds the volume** (qits-3212). `WorkVolumes.IN_USE`

@@ -522,8 +522,10 @@ names all three options. `qits targets reset-mirror` asks it from the CLI.
   since <instant>"`, `LEASE_LOST`), and every RUNNING command of that work FAILED. The volume on the
   node is a `lost_work_volume` row: the node's estate carries it in `purges`, so its returning runner
   removes it (and the ENDED leases' containers, which no estate lists), and the row goes once the
-  runner no longer reports it. Nothing is placed there while it is offline: only a connected target
-  is available. CI, WORKSPACE, DESK and AGENT leases are left to the absent deadline.
+  runner no longer reports it. A volume name is derived from the work key and the target, so a hold
+  of that work skips a target that still has its lost row (else the returning runner would purge
+  the new volume as the lost one), and `purges` never names a volume a live row holds. Nothing is
+  placed there while it is offline: only a connected target is available. CI, WORKSPACE, DESK and AGENT leases are left to the absent deadline.
 - **A target gone past `qits.system.leases.absent-deadline` (PT30M) has its leases settled**
   (qits-2227, same sweep): no open connection for that long — counted from its last connection's
   close, or from this process's start for a target it has not seen since — and every RUNNING CI or

@@ -16,6 +16,7 @@ import eu.wohlben.qits.system.targets.control.WorkVolumes;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseExec;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
+import eu.wohlben.qits.system.targets.entity.LostWorkVolume;
 import eu.wohlben.qits.system.targets.entity.SlotType;
 import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
@@ -318,6 +319,51 @@ class OfflineTargetsTest {
     // Gone from the node: the row is reaped.
     one.inventory(List.of(), List.of());
     await(() -> !workVolumes.purgesOf(lab).contains(name), "the lost volume's row is reaped");
+  }
+
+  /**
+   * A request lost on lab and held again while lab, back, still holds the lost volume: the new
+   * volume would have the same name there, and lab's purge of the lost one would remove it. So lab
+   * is skipped until its runner purged the lost volume; then the request may land there again, and
+   * that volume survives every later estate.
+   */
+  @Test
+  void aRequestHeldAgainOnItsReturnedTargetKeepsItsVolume() throws Exception {
+    requestOnLab();
+    Instant dropped = drop();
+    offline.sweep(dropped.plus(GRACE).plusSeconds(1));
+    String name = volumeName("rel-rr-1", lab);
+    one = connect("Bearer runner-lab");
+    release().delete(VOLUMES + "/rel-rr-1").then().statusCode(202);
+    // lab-2 takes no release work: only lab has room, and it still holds the lost volume.
+    offer(lab2, 0);
+    hold("rel-rr-1").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    assertTrue(workVolumes.purgesOf(lab).contains(name));
+
+    // lab's runner purged it: the request is held on lab again, under the same name.
+    one.inventory(List.of(), List.of());
+    await(() -> !workVolumes.purgesOf(lab).contains(name), "the lost volume's row is reaped");
+    hold("rel-rr-1")
+        .then()
+        .statusCode(201)
+        .body("targetId", equalTo(lab.toString()))
+        .body("volumeName", equalTo(name));
+    assertTrue(allocation.estateOf(lab).workVolumes().contains("rel-rr-1"));
+
+    // A tombstone of the same name, however it came to be, never purges the live volume.
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              LostWorkVolume row = new LostWorkVolume();
+              row.targetId = lab;
+              row.volumeName = name;
+              row.ownerApp = "qits-release";
+              row.workKey = "rel-rr-1";
+              row.lostAt = Instant.now();
+              row.persist();
+            });
+    assertFalse(workVolumes.purgesOf(lab).contains(name));
+    assertFalse(allocation.estateOf(lab).purges().contains(name));
   }
 
   @Test

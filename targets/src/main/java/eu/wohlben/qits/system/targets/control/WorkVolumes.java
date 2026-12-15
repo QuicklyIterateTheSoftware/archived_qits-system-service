@@ -126,7 +126,22 @@ public class WorkVolumes {
       }
       return new Commissioned(existing, false);
     }
-    UUID target = allocation.volumeTargetInTransaction();
+    // qits-3962: a target still holding this key's lost volume would derive the same name, and its
+    // returning runner would purge the new volume as the lost one. It is skipped until reaped.
+    Set<UUID> stale =
+        LostWorkVolume.<LostWorkVolume>find("workKey = ?1 and ownerApp = ?2", workKey, ownerApp)
+            .list()
+            .stream()
+            .filter(v -> v.volumeName.equals(TargetAllocation.volumeName(workKey, v.targetId)))
+            .map(v -> v.targetId)
+            .collect(java.util.stream.Collectors.toSet());
+    UUID target = allocation.volumeTargetInTransaction(stale);
+    if (target == null && !stale.isEmpty() && allocation.anyReleaseTargetInTransaction()) {
+      throw TargetRefusal.conflict(
+          TargetRefusal.RELEASE_TARGETS_BUSY,
+          "The only release target with room still holds this request's lost volume; asked again"
+              + " later, it is placed once that target's runner purged it");
+    }
     if (target == null && allocation.anyReleaseTargetInTransaction()) {
       // qits-3950: every target holds as many requests as it runs at once.
       throw TargetRefusal.conflict(
@@ -320,6 +335,11 @@ public class WorkVolumes {
               LostWorkVolume.<LostWorkVolume>find("targetId", targetId)
                   .list()
                   .forEach(v -> names.add(v.volumeName));
+              // Never a name a live volume holds there (qits-3962): that volume is in use.
+              WorkVolume.<WorkVolume>find(
+                      "targetId = ?1 and purgeRequestedAt is null and lostAt is null", targetId)
+                  .list()
+                  .forEach(v -> names.remove(v.volumeName));
               return List.copyOf(names);
             });
   }

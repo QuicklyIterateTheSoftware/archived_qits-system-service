@@ -796,7 +796,17 @@ public class TargetAllocation {
    * memory.
    */
   UUID volumeTargetInTransaction() {
-    List<Target> rows = Target.<Target>listAll();
+    return volumeTargetInTransaction(Set.of());
+  }
+
+  /**
+   * {@link #volumeTargetInTransaction()} on every target but {@code excluded}: the targets that
+   * still hold the request's lost volume under the same name (qits-3962), until their runner purged
+   * it.
+   */
+  UUID volumeTargetInTransaction(Set<UUID> excluded) {
+    List<Target> rows =
+        Target.<Target>listAll().stream().filter(t -> !excluded.contains(t.id)).toList();
     Map<UUID, Integer> concurrency = new HashMap<>();
     for (Target row : rows) {
       concurrency.put(
