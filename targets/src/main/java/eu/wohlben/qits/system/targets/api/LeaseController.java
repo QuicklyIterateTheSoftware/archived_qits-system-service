@@ -119,8 +119,10 @@ public class LeaseController {
               description =
                   "The MB of release memory a RELEASE lease takes (qits-3371); required on one,"
                       + " refused on any other type. Its container's memory limit becomes this many"
-                      + " MB. 0 is a checkout or dependency step: it takes no release memory and runs"
-                      + " under the fixed qits.system.targets.release.checkout-memory limit. On an"
+                      + " MB. 0 is idle: it runs under the small"
+                      + " qits.system.targets.release.idle-memory limit (128m) and holds that much"
+                      + " of the target's release memory (qits-3950: a lease holds the larger of its"
+                      + " MB and its limit); its owner grows it for each command. On an"
                       + " IMAGE_BUILD lease (qits-3886) it is what the build takes of the target's"
                       + " shared builder as well: absent or 0 is"
                       + " qits.system.targets.release.image-build-memory (4000), and the lease waits"
@@ -129,10 +131,15 @@ public class LeaseController {
       @Schema(
               description =
                   "The repository a RELEASE lease is for (qits-3545): {projectId, name}. Refused on"
-                      + " any other type, and unless projectId is the lease's own (403"
-                      + " REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's"
+                      + " any other type but IMAGE_BUILD, and unless projectId is the lease's own"
+                      + " (403 REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's"
                       + " objects from the node git mirror into the lease, read-only, at"
-                      + " /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds it")
+                      + " /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds it."
+                      + " On an IMAGE_BUILD lease (qits-3952) it builds from the git host: the"
+                      + " spec env names QITS_IMAGE_BUILD_GIT_URL, QITS_IMAGE_BUILD_GIT_SHA and"
+                      + " QITS_IMAGE_BUILD_GIT_TOKEN, imageBuild names no worktree or outputDir,"
+                      + " and the work volume does not pin it: it goes to any release target with"
+                      + " builder room and release memory")
           RepositoryRequest repository,
       @Schema(
               description =
@@ -178,7 +185,8 @@ public class LeaseController {
       description =
           "LEASE_EXISTS: a live lease for this ownerRef; RELEASE_ISOLATION_UNSUPPORTED: a"
               + " mountPolicy, and the target its work volume or pin names has a runner that does"
-              + " not report releaseIsolation")
+              + " not report releaseIsolation. For a lease of a release type at another priority,"
+              + " every live lease of its release request moves to the priority asked (qits-3950)")
   public Response create(CreateLeaseRequest request) {
     if (request == null) {
       throw TargetRefusal.badRequest("A lease needs a slotType, an ownerRef and a spec");
@@ -290,10 +298,12 @@ public class LeaseController {
   @Operation(
       operationId = "resizeLeaseMemory",
       summary =
-          "Resize a RELEASE lease's memory in place (qits-3601): a smaller size at once; a larger"
+          "Resize a RELEASE lease's memory in place, a request container's or a preparer's"
+              + " (qits-3601, qits-3950): a smaller size at once; a larger"
               + " one when its target's release memory has room, in the queue with the QUEUED"
-              + " RELEASE leases, while the lease keeps RUNNING with what it holds. The runner"
-              + " applies the new limit to the running container; it is never recreated for it")
+              + " RELEASE leases, oldest first, while the lease keeps RUNNING with what it holds."
+              + " The runner applies the new limit to the running container; it is never"
+              + " recreated for it")
   @APIResponse(
       responseCode = "200",
       description =
@@ -306,8 +316,9 @@ public class LeaseController {
   @APIResponse(
       responseCode = "409",
       description =
-          "NOT_A_RELEASE_LEASE; LEASE_IS_PREPARER: a preparer's memory is fixed;"
-              + " LEASE_NOT_RUNNING: the lease is past running")
+          "NOT_A_RELEASE_LEASE; RELEASE_MEMORY_NEVER_FITS: a growth larger than its"
+              + " target's whole release memory, which never runs there; LEASE_NOT_RUNNING: the"
+              + " lease is past running")
   public TargetViews.LeaseDto resizeMemory(@PathParam("id") String id, ResizeMemoryRequest request) {
     return TargetViews.view(
         leases.resize(

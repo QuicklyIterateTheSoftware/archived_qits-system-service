@@ -41,6 +41,14 @@ public class WorkVolume extends PanacheEntityBase {
   @Column(name = "purge_requested_at")
   public Instant purgeRequestedAt;
 
+  /**
+   * The most release memory, in MB, one lease of this request held on its target at once (qits-3950).
+   * While the request runs, that much of its target is kept for its next step: no request that
+   * started after it may take it.
+   */
+  @Column(name = "peak_release_memory", nullable = false)
+  public int peakReleaseMemory;
+
   /** The composite key. */
   public static class Key implements Serializable {
     private static final long serialVersionUID = 1L;

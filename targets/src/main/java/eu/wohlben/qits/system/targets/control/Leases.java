@@ -7,6 +7,7 @@ import eu.wohlben.qits.id.Ids;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.SlotType;
+import eu.wohlben.qits.system.targets.entity.Target;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -182,7 +183,7 @@ public class Leases {
 
   /**
    * A RELEASE lease's repository, checked (qits-3545): absent is none. Only a RELEASE lease names
-   * one (400), with a name the mirror can hold (400), and only of the lease's own project: 403
+   * one (400), or an IMAGE_BUILD lease that builds from git ({@link #requireGitBuild}, qits-3952), with a name the mirror can hold (400), and only of the lease's own project: 403
    * {@link TargetRefusal#REPOSITORY_NOT_IN_PROJECT} when the lease names no project or another
    * one. Repository code is trusted (owner ruling 2026-12-09), so this is the only wall: a lease
    * never reads another project's repositories.
@@ -192,8 +193,10 @@ public class Leases {
     if (repository == null) {
       return;
     }
-    if (request.slotType() != SlotType.RELEASE) {
-      throw TargetRefusal.badRequest("Only a RELEASE lease names a repository");
+    if (request.slotType() == SlotType.IMAGE_BUILD) {
+      requireGitBuild(request);
+    } else if (request.slotType() != SlotType.RELEASE) {
+      throw TargetRefusal.badRequest("Only a RELEASE or IMAGE_BUILD lease names a repository");
     }
     String name = repository.name();
     if (name == null || !REPOSITORY_NAME.matcher(name).matches() || name.endsWith(".git")) {
@@ -212,6 +215,49 @@ public class Leases {
               + ", the repository's "
               + repository.projectId());
     }
+  }
+
+  /** qits-3952: the spec variables that say where a git-context image build fetches from. */
+  static final String GIT_URL = "QITS_IMAGE_BUILD_GIT_URL";
+
+  static final String GIT_SHA = "QITS_IMAGE_BUILD_GIT_SHA";
+  static final String GIT_TOKEN = "QITS_IMAGE_BUILD_GIT_TOKEN";
+
+  private static final java.util.regex.Pattern COMMIT = java.util.regex.Pattern.compile("[0-9a-f]{40}");
+
+  /**
+   * An IMAGE_BUILD lease that names a repository builds from the git host (qits-3952), not from its
+   * work volume, so it is placed on any release target. 400 unless its build names no worktree and
+   * no output directory (no volume holds either) and its spec names the https address, the commit
+   * and the token. The runner checks them again.
+   */
+  static void requireGitBuild(NewLease request) {
+    JsonNode build = request.imageBuild();
+    if (build != null && (hasText(build, "worktree") || hasText(build, "outputDir"))) {
+      throw TargetRefusal.badRequest(
+          "An image build from the git host names no worktree and no outputDir: no volume holds"
+              + " them");
+    }
+    JsonNode env = request.spec() == null ? null : request.spec().get("env");
+    String url = env == null || !env.hasNonNull(GIT_URL) ? "" : env.get(GIT_URL).asText();
+    String sha = env == null || !env.hasNonNull(GIT_SHA) ? "" : env.get(GIT_SHA).asText();
+    if (!url.startsWith("https://")
+        || !COMMIT.matcher(sha).matches()
+        || env == null
+        || !env.hasNonNull(GIT_TOKEN)
+        || env.get(GIT_TOKEN).asText().isBlank()) {
+      throw TargetRefusal.badRequest(
+          "An image build from the git host names an https address, a commit and a token in "
+              + GIT_URL
+              + ", "
+              + GIT_SHA
+              + " and "
+              + GIT_TOKEN);
+    }
+  }
+
+  private static boolean hasText(JsonNode node, String field) {
+    return node.hasNonNull(field) && !node.get(field).asText().isBlank();
   }
 
   /**
@@ -296,6 +342,7 @@ public class Leases {
             request.slotType(),
             releaseMemory);
     requireIsolationWhereKnown(spec, ownerApp, request.workKey(), request.pinTargetId(), null);
+    reprioritize(ownerApp, request.ownerRef(), request.priority());
     Lease created;
     try {
       created =
@@ -473,8 +520,9 @@ public class Leases {
   /**
    * Sets {@code spec.limits.memory} of a RELEASE lease (qits-3371): {@code <MB>m} for one that takes
    * release memory, so the container's limit is what it takes; {@code
-   * qits.system.targets.release.checkout-memory} for one of 0 MB. Whatever the owner sent there is
-   * replaced. Any other type's spec ({@code releaseMemory} null) as it is. Answers the canonical spec.
+   * qits.system.targets.release.idle-memory} for one of 0 MB (qits-3950). Whatever the owner sent
+   * there is replaced. Any other type's spec ({@code releaseMemory} null) as it is. Answers the
+   * canonical spec.
    */
   ObjectNode releaseLimit(ObjectNode spec, SlotType type, Integer releaseMemory) {
     if (releaseMemory == null) {
@@ -483,8 +531,8 @@ public class Leases {
     // An IMAGE_BUILD lease container runs only the lightweight buildctl client; its releaseMemory
     // accounts for buildkitd in the release pool, while the client container gets checkout-memory.
     String memory =
-        type == SlotType.RELEASE && releaseMemory > 0
-            ? releaseMemory + "m"
+        type == SlotType.RELEASE
+            ? (releaseMemory > 0 ? releaseMemory + "m" : config.release().idleMemory())
             : config.release().checkoutMemory();
     ObjectNode limited = spec.deepCopy();
     JsonNode limits = limited.get("limits");
@@ -495,16 +543,21 @@ public class Leases {
   }
 
   /**
-   * <b>A RELEASE lease's memory, resized in place</b> (qits-3601). QUEUED: it is simply asked for
-   * {@code memoryMb} instead. GRANTED or RUNNING: a size at or below what it holds is applied at
-   * once, and any growth still waiting is dropped; a larger size waits for room in its target's
-   * release memory, in the queue with the QUEUED RELEASE leases at the time it was asked, while the
-   * lease keeps RUNNING with what it holds ({@code releaseMemoryRequested} says what it waits for).
-   * A growth asked again while it waits keeps its place. The runner applies the new limit to the
-   * running container ({@code docker update}), never recreating it. Its owner alone.
+   * <b>A RELEASE lease's memory, resized in place</b> (qits-3601), a request container's and a
+   * preparer's alike (qits-3950): its owner grows it before each command and gives it back after,
+   * so a lease holds release memory only while a command runs in it. QUEUED: it is simply asked
+   * for {@code memoryMb} instead. GRANTED or RUNNING: a size that holds no more of the pool than the
+   * lease holds now ({@link TargetAllocation#poolHoldAt}, {@link TargetAllocation#poolHoldOf}: its
+   * MB or its limit, whichever is more, qits-3950) is applied at once, and any growth still waiting
+   * is dropped; a larger size waits for room in its target's release memory, in the queue with the
+   * QUEUED RELEASE leases at the time it was asked, while the lease keeps RUNNING with what it holds
+   * ({@code releaseMemoryRequested} says what it waits for). A growth asked again while it waits
+   * keeps its place. A growth its target's whole release memory cannot hold is refused: it would
+   * never run there. The runner applies the new limit to the running container ({@code docker
+   * update}), never recreating it. Its owner alone.
    *
    * @throws TargetRefusal 400 for a negative size; 403 NOT_YOUR_LEASE; 404; 409
-   *     NOT_A_RELEASE_LEASE, LEASE_IS_PREPARER, or LEASE_NOT_RUNNING once it is past running
+   *     NOT_A_RELEASE_LEASE, RELEASE_MEMORY_NEVER_FITS, or LEASE_NOT_RUNNING once it is past running
    */
   public Lease resize(UUID id, String ownerApp, Integer memoryMb) {
     if (memoryMb == null || memoryMb < 0) {
@@ -525,11 +578,6 @@ public class Leases {
                         TargetRefusal.NOT_A_RELEASE_LEASE,
                         "Lease " + id + " is " + lease.slotType + "; only RELEASE memory is resized");
                   }
-                  if (lease.preparer()) {
-                    throw TargetRefusal.conflict(
-                        TargetRefusal.LEASE_IS_PREPARER,
-                        "Lease " + id + " is a release preparer; its memory is fixed");
-                  }
                   switch (lease.state) {
                     case QUEUED -> {
                       lease.releaseMemory = memoryMb;
@@ -540,7 +588,15 @@ public class Leases {
                       lease.specHash = LeaseSpecs.hash(spec);
                     }
                     case GRANTED, RUNNING -> {
-                      if (memoryMb <= lease.releaseUnits()) {
+                      // qits-3950: a size that holds no more of the pool than the lease holds now,
+                      // its limit included, needs no room. Any other waits for the MB it lacks
+                      // (TargetAllocation.growthOf): 0 MB under the 128m idle limit holds 128,
+                      // so 100 MB resized to 0 grows.
+                      int wanted = allocation.poolHoldAt(memoryMb);
+                      if (wanted > allocation.poolHoldOf(lease)) {
+                        requireFits(lease, wanted);
+                      }
+                      if (wanted <= allocation.poolHoldOf(lease)) {
                         applied[0] = lease.releaseUnits() != memoryMb;
                         lease.releaseMemory = memoryMb;
                         lease.releaseMemoryRequested = null;
@@ -579,10 +635,37 @@ public class Leases {
   }
 
   /**
+   * Refuses a growth to {@code wanted} MB its target's release memory can never hold (qits-3950):
+   * it would wait for ever. That is a setting to raise, not a wait. A request container also needs
+   * room beside the idle floor of its target's standing preparer, which never goes.
+   */
+  private void requireFits(Lease lease, int wanted) {
+    Target target = lease.targetId == null ? null : Target.findById(lease.targetId);
+    if (target == null) {
+      return;
+    }
+    int offered = target.maxReleaseMemory == null ? 0 : Math.max(0, target.maxReleaseMemory);
+    int floor = lease.preparer() ? 0 : allocation.poolHoldAt(0);
+    if (wanted + floor > offered) {
+      throw TargetRefusal.conflict(
+          TargetRefusal.RELEASE_MEMORY_NEVER_FITS,
+          "target "
+              + target.name
+              + " offers "
+              + offered
+              + " MB of release memory, less than the "
+              + wanted
+              + " MB asked"
+              + (floor > 0 ? " beside the " + floor + " MB its idle preparer holds" : "")
+              + ": it never runs there; raise the target's release memory");
+    }
+  }
+
+  /**
    * A target's standing release preparer (qits-3601), QUEUED and pinned there: a RELEASE lease of
    * {@code ownerApp} with role PREPARER, owner ref {@code preparer-<target id>}, no work key, 0 MB
-   * of release memory and {@code spec} as given (its limit is the preparer's fixed one). {@link
-   * ReleasePreparers} alone makes them.
+   * of release memory (it runs under the idle limit until its owner grows it for a command,
+   * qits-3950) and {@code spec} as given. {@link ReleasePreparers} alone makes them.
    *
    * @throws TargetRefusal 409 LEASE_EXISTS while that target still has one that has not ENDED
    */
@@ -1786,6 +1869,54 @@ public class Leases {
     ObjectNode node = JsonNodeFactory.instance.objectNode();
     adopt.forEach(node::put);
     return LeaseSpecs.text(node);
+  }
+
+  /**
+   * A create for an owner ref that still has a live lease of a release type, at another priority,
+   * moves that priority to every live lease of its release run (qits-3950): its owner and {@code
+   * rel-} work key, else that lease alone. The create still answers LEASE_EXISTS. So the owner
+   * re-ranks a request's queued work and its growths at once, as its priority changes.
+   */
+  private void reprioritize(String ownerApp, String ownerRef, int priority) {
+    boolean moved =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () -> {
+                  Lease live =
+                      Lease.<Lease>find(
+                              "ownerApp = ?1 and ownerRef = ?2 and state <> ?3",
+                              ownerApp,
+                              ownerRef,
+                              LeaseState.ENDED)
+                          .firstResult();
+                  if (live == null
+                      || live.priority == priority
+                      || live.slotType == null
+                      || !live.slotType.usesReleaseMemory()) {
+                    return false;
+                  }
+                  if (live.workKey != null
+                      && live.workKey.startsWith(RELEASE_WORK_KEY_PREFIX)
+                      && !live.preparer()) {
+                    Lease.update(
+                        "priority = ?1 where ownerApp = ?2 and workKey = ?3 and state <> ?4"
+                            + " and slotType in ?5",
+                        priority,
+                        ownerApp,
+                        live.workKey,
+                        LeaseState.ENDED,
+                        TargetAllocation.RELEASE_TYPES);
+                  } else {
+                    live.priority = priority;
+                  }
+                  LOG.infof(
+                      "%s moved %s (%s) to priority %d",
+                      ownerApp, live.workKey == null ? ownerRef : live.workKey, ownerRef, priority);
+                  return true;
+                });
+    if (moved) {
+      allocation.requestPass();
+    }
   }
 
   private static TargetRefusal leaseExists(String ownerApp, String ownerRef) {

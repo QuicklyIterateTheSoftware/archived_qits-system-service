@@ -248,10 +248,13 @@ public class TargetAllocation {
     Map<UUID, WorkVolume> volumes = new HashMap<>();
     List<Request> requests = new ArrayList<>();
     List<Lease> changed = new ArrayList<>();
+    // qits-3950: the release runs, their order keys and what each running one keeps.
+    Runs runs = runsInTransaction();
     for (Lease lease : queue) {
       leases.put(lease.id, lease);
       UUID pinned = lease.pinTargetId;
-      if (lease.workKey != null) {
+      // qits-3952: an image build from git reads no volume, so its volume does not pin it.
+      if (lease.volumeKey() != null) {
         WorkVolume volume = WorkVolume.findById(new WorkVolume.Key(lease.ownerApp, lease.workKey));
         if (volume != null) {
           if (volume.purgeRequestedAt != null) {
@@ -264,20 +267,44 @@ public class TargetAllocation {
           pinned = volume.targetId;
         }
       }
-      requests.add(requestOf(lease, pinned));
+      requests.add(runs.order(lease, requestOf(lease, pinned)));
     }
     Map<UUID, Lease> grows = new HashMap<>();
     for (Lease lease : growing) {
+      int wanted = poolHoldAt(lease.releaseMemoryRequested);
+      Target on = byId.get(lease.targetId);
+      int offered = on == null || on.maxReleaseMemory == null ? 0 : Math.max(0, on.maxReleaseMemory);
+      int floor = lease.preparer() ? 0 : poolHoldAt(0);
+      if (on != null && wanted + floor > offered) {
+        // qits-3950: its target's release memory was lowered under it. It never fits there, so it
+        // is not queued, where it would hold back every ask behind it.
+        if (setDetail(
+            lease,
+            waitsToGrow(
+                wanted,
+                "target "
+                    + on.name
+                    + " offers "
+                    + offered
+                    + " MB of release memory: it never fits there; raise the target's release"
+                    + " memory"))) {
+          changed.add(lease);
+        }
+        continue;
+      }
       grows.put(lease.id, lease);
-      requests.add(growthOf(lease));
+      requests.add(runs.order(lease, growthOf(lease, poolHoldOf(lease), wanted)));
     }
-    List<Decision> decisions = SlotAllocator.allocate(slots, requests);
+    List<Decision> decisions = SlotAllocator.allocate(slots, requests, runs.keeps());
     Set<UUID> granted = new LinkedHashSet<>();
     Instant now = Instant.now();
     for (Decision decision : decisions) {
       Lease grown = grows.get(decision.leaseId());
       if (grown != null) {
-        if (grew(grown, decision)) {
+        if (decision.granted()) {
+          runs.peak(grown, poolHoldAt(grown.releaseMemoryRequested));
+        }
+        if (grew(grown, decision, poolHoldAt(grown.releaseMemoryRequested))) {
           changed.add(grown);
           if (decision.granted()) {
             granted.add(grown.targetId);
@@ -293,11 +320,12 @@ public class TargetAllocation {
         continue;
       }
       Target target = byId.get(decision.targetId());
+      runs.peak(lease, requestOf(lease, target.id).poolHold());
       lease.state = LeaseState.GRANTED;
       lease.targetId = target.id;
       lease.grantedAt = now;
       lease.detail = null;
-      if (lease.workKey != null && !volumes.containsKey(lease.id)) {
+      if (lease.volumeKey() != null && !volumes.containsKey(lease.id)) {
         WorkVolume volume = new WorkVolume();
         volume.ownerApp = lease.ownerApp;
         volume.workKey = lease.workKey;
@@ -316,6 +344,135 @@ public class TargetAllocation {
   }
 
   /**
+   * The release runs as a pass sees them (qits-3950). A run is one release request: the work of a
+   * {@code rel-} work key with a volume. Its order key is when its volume was held — the request's
+   * start, as a target admits only as many requests as it runs at once ({@link
+   * #volumeTargetInTransaction}). A run that runs, one with a live lease, keeps on its volume's
+   * target what its next step may need: the most one of its leases held there so far ({@link
+   * WorkVolume#peakReleaseMemory}), at least {@code release.image-build-memory}, less what it holds
+   * there now. {@code oldest} is, per target, the start of the oldest run that runs there: the key
+   * of the preparer's growths, whose commands are every run's checkouts.
+   */
+  final class Runs {
+    private final Map<String, WorkVolume> volumes;
+    private final List<SlotAllocator.RunKeep> keeps;
+    private final Map<UUID, SlotAllocator.RunKeep> oldest;
+    private final Map<String, Integer> priorities;
+
+    Runs(
+        Map<String, WorkVolume> volumes,
+        List<SlotAllocator.RunKeep> keeps,
+        Map<UUID, SlotAllocator.RunKeep> oldest,
+        Map<String, Integer> priorities) {
+      this.volumes = volumes;
+      this.keeps = keeps;
+      this.oldest = oldest;
+      this.priorities = priorities;
+    }
+
+    List<SlotAllocator.RunKeep> keeps() {
+      return keeps;
+    }
+
+    /** {@code request} of {@code lease} with its order key. */
+    Request order(Lease lease, Request request) {
+      if (lease.preparer()) {
+        SlotAllocator.RunKeep first = lease.targetId == null ? null : oldest.get(lease.targetId);
+        return first == null
+            ? request
+            : request.forRun(null, first.startedAt(), Math.max(request.priority(), first.priority()));
+      }
+      WorkVolume volume = volumeOf(lease);
+      String run = runOf(lease);
+      return volume == null
+          ? request
+          : request.forRun(
+              run, volume.createdAt, priorities.getOrDefault(run, request.priority()));
+    }
+
+    /** Records that one lease of {@code lease}'s run holds {@code mb} now. */
+    void peak(Lease lease, int mb) {
+      WorkVolume volume = volumeOf(lease);
+      if (volume != null && mb > volume.peakReleaseMemory) {
+        volume.peakReleaseMemory = mb;
+      }
+    }
+
+    private WorkVolume volumeOf(Lease lease) {
+      String run = runOf(lease);
+      return run == null ? null : volumes.get(run);
+    }
+  }
+
+  /** The run of {@code lease}: its owner and {@code rel-} work key, else null. */
+  static String runOf(Lease lease) {
+    if (lease.slotType == null
+        || !lease.slotType.usesReleaseMemory()
+        || lease.preparer()
+        || lease.workKey == null
+        || !lease.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+      return null;
+    }
+    return lease.ownerApp + "/" + lease.workKey;
+  }
+
+  /** {@link Runs} now, inside the caller's transaction. */
+  Runs runsInTransaction() {
+    Map<String, WorkVolume> volumes = new HashMap<>();
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+      if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+        volumes.put(volume.ownerApp + "/" + volume.workKey, volume);
+      }
+    }
+    Map<String, Integer> held = new HashMap<>();
+    Set<String> running = new java.util.HashSet<>();
+    // A run's priority: the highest of its leases that have not ended (its owner moves them all).
+    Map<String, Integer> priorities = new HashMap<>();
+    for (Lease lease :
+        Lease.<Lease>list("state <> ?1 and slotType in ?2", LeaseState.ENDED, RELEASE_TYPES)) {
+      String run = runOf(lease);
+      if (run != null) {
+        priorities.merge(run, lease.priority, Math::max);
+      }
+    }
+    for (Lease lease :
+        Lease.<Lease>list(
+            "targetId is not null and state in ?1 and slotType in ?2",
+            LeaseState.OCCUPYING,
+            RELEASE_TYPES)) {
+      String run = runOf(lease);
+      WorkVolume volume = run == null ? null : volumes.get(run);
+      if (volume == null) {
+        continue;
+      }
+      running.add(run);
+      if (lease.targetId.equals(volume.targetId)) {
+        held.merge(run, poolHoldOf(lease), Integer::sum);
+      }
+    }
+    int floor = Math.max(0, config.release().imageBuildMemory());
+    List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
+    Map<UUID, SlotAllocator.RunKeep> oldest = new HashMap<>();
+    for (String run : running) {
+      WorkVolume volume = volumes.get(run);
+      int keep = Math.max(0, Math.max(volume.peakReleaseMemory, floor) - held.getOrDefault(run, 0));
+      SlotAllocator.RunKeep entry =
+          new SlotAllocator.RunKeep(
+              volume.targetId, run, volume.createdAt, keep, priorities.getOrDefault(run, 0));
+      keeps.add(entry);
+      // The first run in the queue's order there: highest priority, then started first.
+      oldest.merge(
+          volume.targetId,
+          entry,
+          (a, b) ->
+              a.priority() != b.priority()
+                  ? (a.priority() > b.priority() ? a : b)
+                  : (a.startedAt().isBefore(b.startedAt()) ? a : b));
+    }
+    return new Runs(volumes, keeps, oldest, priorities);
+  }
+
+  /**
    * Every target as {@link SlotAllocator} sees it now, inside the caller's transaction: its slots,
    * maximums and used counts, its connection, quarantine and sign-in, its {@link Memory} and its
    * {@link SlotAllocator.Builder}. The one reading of the rows a pass ({@link #pass}) and the
@@ -328,7 +485,7 @@ public class TargetAllocation {
     long reserve = nodeMemoryReserve();
     // qits-2568: each target's occupying leases that build, counted against its builder's width.
     Map<UUID, Integer> building = buildingInTransaction();
-    // qits-3371: the release memory each target's RELEASE leases take, in MB.
+    // qits-3371, qits-3950: the release memory each target's RELEASE and IMAGE_BUILD leases hold.
     Map<UUID, Integer> release = releaseUsedInTransaction();
     // qits-3886: the MB each target's IMAGE_BUILD leases take of its shared builder.
     Map<UUID, Integer> imageBuilding = imageBuildingInTransaction();
@@ -364,29 +521,54 @@ public class TargetAllocation {
 
   /**
    * A waiting growth (qits-3601) as {@link SlotAllocator} places it: a RELEASE request on the
-   * lease's own target for the MB it still lacks, in the queue at the time it was asked.
+   * lease's own target for the MB it lacks, in the queue at the time it was asked. It holds {@code
+   * held} MB now ({@link #poolHoldOf}) and will hold {@code wanted} ({@link #poolHoldAt}); only the
+   * difference is asked (qits-3950). A 0 MB lease under the 128m idle limit already holds 128, so a
+   * growth to 3000 lacks 2872, not 3000.
    */
-  static Request growthOf(Lease lease) {
-    int granted = lease.releaseUnits();
+  static Request growthOf(Lease lease, int held, int wanted) {
     return Request.release(
         lease.id,
         lease.priority,
         lease.releaseMemoryRequestedAt,
         lease.targetId,
         0,
-        Math.max(1, lease.releaseMemoryRequested - granted));
+        Math.max(0, wanted - held));
   }
 
-  /** The detail of a RUNNING lease whose growth waits: why, and for how much. */
-  static String waitsToGrow(Lease lease, String why) {
-    return "waits to grow to " + lease.releaseMemoryRequested + " MB of release memory: " + why;
+  /** The detail of a RUNNING lease whose growth waits: why, and to how much it would hold. */
+  static String waitsToGrow(int wanted, String why) {
+    return "waits to grow to " + wanted + " MB of release memory: " + why;
+  }
+
+  /**
+   * The MB a RELEASE lease, a request container or a preparer, holds of the pool at {@code memoryMb}
+   * (qits-3950): {@code memoryMb} itself, or the {@code release.idle-memory} limit it runs under at
+   * 0. What {@link #poolHoldOf} answers for such a lease at that size; the resize door and a growth
+   * compare it with what the lease holds now.
+   */
+  int poolHoldAt(int memoryMb) {
+    return SlotAllocator.ReleasePool.hold(
+        memoryMb, memoryMb > 0 ? memoryMb * Lease.MB : idleBytes());
+  }
+
+  /** {@code release.idle-memory} in bytes; 0 when it does not parse. */
+  long idleBytes() {
+    return DockerSizes.parse(config.release().idleMemory()).orElse(0);
+  }
+
+  /** {@code release.checkout-memory} in MB, rounded up; 0 when it does not parse. */
+  int checkoutMb() {
+    return SlotAllocator.ReleasePool.hold(
+        0, DockerSizes.parse(config.release().checkoutMemory()).orElse(0));
   }
 
   /**
    * A growth's decision onto its lease: granted, the MB are its own and the wait is over; else the
-   * detail says why it waits. True when the row changed.
+   * detail says why it waits, and to how much it would hold ({@code wanted}). True when the row
+   * changed.
    */
-  static boolean grew(Lease lease, Decision decision) {
+  static boolean grew(Lease lease, Decision decision, int wanted) {
     if (decision.granted()) {
       LOG.infof(
           "Lease %s (%s of %s) grows from %d to %d MB of release memory",
@@ -397,7 +579,7 @@ public class TargetAllocation {
       lease.detail = null;
       return true;
     }
-    return setDetail(lease, waitsToGrow(lease, decision.detail()));
+    return setDetail(lease, waitsToGrow(wanted, decision.detail()));
   }
 
   /** A queued lease as {@link SlotAllocator} places it, pinned to {@code pinned} (or nothing). */
@@ -433,7 +615,7 @@ public class TargetAllocation {
                   queued++;
                 }
                 UUID pinned = lease.pinTargetId;
-                if (lease.workKey != null) {
+                if (lease.volumeKey() != null) {
                   WorkVolume volume =
                       WorkVolume.findById(new WorkVolume.Key(lease.ownerApp, lease.workKey));
                   if (volume != null) {
@@ -523,8 +705,8 @@ public class TargetAllocation {
    * {@code memory_total_bytes} less its reserve ({@link #nodeMemoryReserve(Target, long)}) and less
    * the release memory it offers (qits-3371, {@link Target#releaseMemoryBytes}); null when it
    * reported neither. The one place placement and the patch door's memory check size a target. The
-   * release memory is held back like the reserve: RELEASE leases that take MB are charged to it
-   * alone, so the other leases never use it and it is never charged twice.
+   * release memory is held back like the reserve: every RELEASE and IMAGE_BUILD lease is held in it
+   * alone (qits-3950), so the other leases never use it and nothing is charged twice.
    */
   static Long capacityOf(Target target, long globalReserveBytes) {
     return Memory.capacity(
@@ -556,10 +738,15 @@ public class TargetAllocation {
     return parsed.getAsLong();
   }
 
+  /** The slot types whose leases are held in a target's release memory (qits-3371, qits-3886). */
+  static final List<SlotType> RELEASE_TYPES =
+      java.util.Arrays.stream(SlotType.values()).filter(SlotType::usesReleaseMemory).toList();
+
   /**
-   * The charges of each target's GRANTED, RUNNING and ENDING leases, every type, summed. A RELEASE
-   * lease that takes release memory is left out (qits-3371): it is charged to the pool, which the
-   * capacity already holds back.
+   * The charges of each target's GRANTED, RUNNING and ENDING leases, summed. Every lease of a
+   * release type is left out, whatever MB it asked (qits-3950): it is held in the pool ({@link
+   * #releaseUsedInTransaction}), which the capacity already holds back. Before qits-3950 a 0 MB one
+   * was charged here, so release work filled the memory kept for every other lease.
    */
   static Map<UUID, Long> committedInTransaction() {
     Map<UUID, Long> committed = new HashMap<>();
@@ -567,10 +754,10 @@ public class TargetAllocation {
         Lease.getEntityManager()
             .createQuery(
                 "select l.targetId, l.spec from Lease l where l.targetId is not null"
-                    + " and l.state in :occupying"
-                    + " and (l.releaseMemory is null or l.releaseMemory = 0)",
+                    + " and l.state in :occupying and l.slotType not in :release",
                 Object[].class)
             .setParameter("occupying", LeaseState.OCCUPYING)
+            .setParameter("release", RELEASE_TYPES)
             .getResultList();
     for (Object[] row : rows) {
       committed.merge((UUID) row[0], DockerSizes.charge((String) row[1]), Long::sum);
@@ -579,23 +766,42 @@ public class TargetAllocation {
   }
 
   /**
-   * The release memory each target's GRANTED, RUNNING and ENDING RELEASE leases take, in MB
-   * (qits-3371): what {@link SlotAllocator.ReleasePool#used()} counts.
+   * The release memory each target's GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD leases
+   * hold, in MB (qits-3371, qits-3950): each at {@link #poolHoldOf}. What {@link
+   * SlotAllocator.ReleasePool#used()} counts, for placement and for the view alike.
    */
-  static Map<UUID, Integer> releaseUsedInTransaction() {
+  Map<UUID, Integer> releaseUsedInTransaction() {
     Map<UUID, Integer> used = new HashMap<>();
-    List<Object[]> rows =
-        Lease.getEntityManager()
-            .createQuery(
-                "select l.targetId, sum(l.releaseMemory) from Lease l where l.targetId is not null"
-                    + " and l.releaseMemory > 0 and l.state in :occupying group by l.targetId",
-                Object[].class)
-            .setParameter("occupying", LeaseState.OCCUPYING)
-            .getResultList();
-    for (Object[] row : rows) {
-      used.put((UUID) row[0], ((Number) row[1]).intValue());
+    for (Lease lease :
+        Lease.<Lease>list(
+            "targetId is not null and state in ?1 and slotType in ?2",
+            LeaseState.OCCUPYING,
+            RELEASE_TYPES)) {
+      used.merge(lease.targetId, poolHoldOf(lease), Integer::sum);
     }
     return used;
+  }
+
+  /**
+   * The MB {@code lease}, of a release type, holds of its target's release memory (qits-3950):
+   * {@link SlotAllocator.ReleasePool#hold} of its MB and the memory limit its container runs under
+   * ({@link #limitBytesOf}). 0 for any other type.
+   */
+  int poolHoldOf(Lease lease) {
+    if (lease.slotType == null || !lease.slotType.usesReleaseMemory()) {
+      return 0;
+    }
+    return SlotAllocator.ReleasePool.hold(lease.releaseUnits(), limitBytesOf(lease));
+  }
+
+  /**
+   * The memory limit {@code lease}'s container runs under, in bytes: the estate's per-lease memory
+   * ({@link #memoryOf}) where it carries one, which a resize changes without a new spec, else the
+   * spec's {@code limits.memory}.
+   */
+  long limitBytesOf(Lease lease) {
+    String memory = memoryOf(lease);
+    return memory != null ? DockerSizes.parse(memory).orElse(0) : DockerSizes.charge(lease.spec);
   }
 
   /**
@@ -620,7 +826,10 @@ public class TargetAllocation {
     return used;
   }
 
-  /** {@link #releaseUsedInTransaction()} for one target, in its own transaction. */
+  /**
+   * {@link #releaseUsedInTransaction()} for one target, in its own transaction: the view's {@code
+   * releaseMemory.used}, the same figure placement reads.
+   */
   public int releaseUsed(UUID targetId) {
     return QuarkusTransaction.requiringNew()
         .call(() -> releaseUsedInTransaction().getOrDefault(targetId, 0));
@@ -628,11 +837,123 @@ public class TargetAllocation {
 
   /**
    * The target a held work volume is commissioned on (qits-3371), inside the caller's transaction:
-   * {@link SlotAllocator#volumeTarget} over the rows a pass reads; null when no available target
-   * offers release memory.
+   * {@link SlotAllocator#volumeTarget} over the rows a pass reads, less what is already bound for
+   * each pool ({@link #pendingReleaseInTransaction}); null when no available target offers release
+   * memory.
    */
   UUID volumeTargetInTransaction() {
-    return SlotAllocator.volumeTarget(slotsInTransaction(Target.<Target>listAll()));
+    List<Target> rows = Target.<Target>listAll();
+    Map<UUID, Integer> concurrency = new HashMap<>();
+    for (Target row : rows) {
+      concurrency.put(
+          row.id,
+          SlotAllocator.releaseConcurrency(
+              row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
+              row.builderConcurrentBuilds,
+              config.release().imageBuildMemory()));
+    }
+    return SlotAllocator.volumeTarget(
+        slotsInTransaction(rows),
+        pendingReleaseInTransaction(),
+        provisionedInTransaction(),
+        concurrency);
+  }
+
+  /**
+   * The release requests each target holds provisioned (qits-3950): its release volumes, not being
+   * purged, that a live lease mounts, or that no lease ever mounted and were held less than {@code
+   * release.provision-grace} ago (its container on the way). A request whose container ended at a
+   * gate holds its volume but no longer counts: it runs nothing until it moves on. A volume held
+   * and then abandoned stops counting after the grace, and one being purged (its request closed)
+   * never counts, so no such volume holds a target's place for ever.
+   */
+  Map<UUID, Integer> provisionedInTransaction() {
+    Set<String> live = new java.util.HashSet<>();
+    Set<String> ever = new java.util.HashSet<>();
+    Set<LeaseState> running = java.util.EnumSet.of(LeaseState.QUEUED);
+    running.addAll(LeaseState.OCCUPYING);
+    List<Object[]> rows =
+        Lease.getEntityManager()
+            .createQuery(
+                "select l.ownerApp, l.workKey, l.state from Lease l where l.workKey like 'rel-%'"
+                    + " and l.slotType = :release",
+                Object[].class)
+            .setParameter("release", SlotType.RELEASE)
+            .getResultList();
+    for (Object[] row : rows) {
+      String key = row[0] + "/" + row[1];
+      ever.add(key);
+      if (running.contains((LeaseState) row[2])) {
+        live.add(key);
+      }
+    }
+    Map<UUID, Integer> provisioned = new HashMap<>();
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+      if (volume.workKey == null || !volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+        continue;
+      }
+      String key = volume.ownerApp + "/" + volume.workKey;
+      boolean fresh =
+          !ever.contains(key)
+              && volume.createdAt != null
+              && volume.createdAt.isAfter(Instant.now().minus(config.release().provisionGrace()));
+      if (live.contains(key) || fresh) {
+        provisioned.merge(volume.targetId, 1, Integer::sum);
+      }
+    }
+    return provisioned;
+  }
+
+  /** Whether any available target offers release memory now. */
+  boolean anyReleaseTargetInTransaction() {
+    return SlotAllocator.volumeTarget(slotsInTransaction(Target.<Target>listAll())) != null;
+  }
+
+  /**
+   * The MB bound for each target's release memory but not held yet (qits-3950): its QUEUED leases of
+   * a release type pinned there (by pin or by work volume) at what they would hold, the growths that
+   * wait there, and {@code release.checkout-memory} for every release volume it holds that no live
+   * lease mounts — a request opened whose checkout has not run yet. Only {@link
+   * SlotAllocator#volumeTarget} ranks by it: twenty requests opened in one burst would otherwise all
+   * see the same free pool and land on one target.
+   */
+  Map<UUID, Long> pendingReleaseInTransaction() {
+    Map<String, WorkVolume> volumes = new HashMap<>();
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+      if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+        volumes.put(volume.ownerApp + "/" + volume.workKey, volume);
+      }
+    }
+    Map<UUID, Long> pending = new HashMap<>();
+    Set<String> mounted = new java.util.HashSet<>();
+    Set<LeaseState> live = java.util.EnumSet.of(LeaseState.QUEUED);
+    live.addAll(LeaseState.OCCUPYING);
+    for (Lease lease :
+        Lease.<Lease>list("state in ?1 and slotType in ?2", live, RELEASE_TYPES)) {
+      String key = lease.ownerApp + "/" + lease.workKey;
+      if (lease.volumeKey() != null) {
+        mounted.add(key);
+      }
+      if (lease.state == LeaseState.QUEUED) {
+        WorkVolume volume = lease.volumeKey() == null ? null : volumes.get(key);
+        UUID pinned = volume != null ? volume.targetId : lease.pinTargetId;
+        if (pinned != null) {
+          pending.merge(pinned, (long) requestOf(lease, pinned).poolHold(), Long::sum);
+        }
+      } else if (lease.releaseMemoryRequested != null && lease.targetId != null) {
+        pending.merge(
+            lease.targetId,
+            (long) Math.max(0, poolHoldAt(lease.releaseMemoryRequested) - poolHoldOf(lease)),
+            Long::sum);
+      }
+    }
+    long checkout = Math.max(checkoutMb(), poolHoldAt(0));
+    for (Map.Entry<String, WorkVolume> volume : volumes.entrySet()) {
+      if (!mounted.contains(volume.getKey())) {
+        pending.merge(volume.getValue().targetId, checkout, Long::sum);
+      }
+    }
+    return pending;
   }
 
   /**
@@ -908,7 +1229,7 @@ public class TargetAllocation {
                             desired(lease.state),
                             lease.spec,
                             lease.specHash,
-                            lease.workKey,
+                            lease.volumeKey(),
                             lease.adopt,
                             lease.generation,
                             memoryOf(lease),
@@ -936,15 +1257,15 @@ public class TargetAllocation {
   }
 
   /**
-   * The memory limit the runner applies to a RELEASE request's container (qits-3601): its granted
-   * MB, or {@code release.checkout-memory} at 0 MB. A resize changes it in place, without a new
-   * spec. Null for a preparer (its spec holds its fixed limit) and every other type.
+   * The memory limit the runner applies to a RELEASE lease's container, a request's or a preparer's
+   * (qits-3601, qits-3950): its granted MB, or {@code release.idle-memory} at 0 MB. A resize changes
+   * it in place, without a new spec. Null for every other type.
    */
   String memoryOf(Lease lease) {
-    if (lease.slotType != SlotType.RELEASE || lease.preparer() || lease.releaseMemory == null) {
+    if (lease.slotType != SlotType.RELEASE || lease.releaseMemory == null) {
       return null;
     }
-    return lease.releaseMemory > 0 ? lease.releaseMemory + "m" : config.release().checkoutMemory();
+    return lease.releaseMemory > 0 ? lease.releaseMemory + "m" : config.release().idleMemory();
   }
 
   /** The estate's {@code desired} for a lease on a target; see {@link #estateOf}. */

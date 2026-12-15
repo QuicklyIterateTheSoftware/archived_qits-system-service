@@ -62,8 +62,8 @@ public class Lease extends PanacheEntityBase implements CausedRow {
   public UUID targetId;
 
   /**
-   * The release memory a RELEASE lease takes, in MB (qits-3371); null on every other type. 0 is a
-   * checkout or dependency step: it takes none and runs under a small fixed limit.
+   * The release memory a RELEASE lease takes, in MB (qits-3371); null on every other type. 0 is
+   * idle: it runs under the small idle limit and holds that (qits-3950).
    */
   @Column(name = "release_memory")
   public Integer releaseMemory;
@@ -109,6 +109,23 @@ public class Lease extends PanacheEntityBase implements CausedRow {
   /** Whether this is a target's standing release preparer. */
   public boolean preparer() {
     return PREPARER.equals(role);
+  }
+
+  /**
+   * Whether this is an image build from the git host (qits-3952): an IMAGE_BUILD lease that names a
+   * repository. It reads nothing of its work volume, so the volume neither pins it nor is made
+   * where it runs: it goes to any release target with room.
+   */
+  public boolean buildsFromGit() {
+    return slotType == SlotType.IMAGE_BUILD && repository != null;
+  }
+
+  /**
+   * The work volume this lease mounts, by its work key: {@link #workKey}, or null for an image
+   * build from git (qits-3952), which keeps the key only to say whose release it is.
+   */
+  public String volumeKey() {
+    return buildsFromGit() ? null : workKey;
   }
 
   /** One unit of release memory: 1 MB, docker's {@code m}. */

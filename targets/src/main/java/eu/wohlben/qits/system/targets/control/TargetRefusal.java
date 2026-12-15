@@ -84,6 +84,18 @@ public class TargetRefusal extends SystemException {
   /** A refresh of a lease that is not RUNNING (qits-2091): only a running container is recreated. */
   public static final String LEASE_NOT_RUNNING = "LEASE_NOT_RUNNING";
 
+  /**
+   * A growth of a RELEASE lease its target's whole release memory cannot hold (qits-3950, 409): it
+   * would never run there. The target's release memory is the setting to raise.
+   */
+  public static final String RELEASE_MEMORY_NEVER_FITS = "RELEASE_MEMORY_NEVER_FITS";
+
+  /**
+   * A work volume hold while every release target already holds as many requests as it runs at
+   * once (qits-3950, 409): asked again later, it is placed once one of them ends.
+   */
+  public static final String RELEASE_TARGETS_BUSY = "RELEASE_TARGETS_BUSY";
+
   /** A write a release preparer takes only from {@code /release-preparer} (qits-3601, 409). */
   public static final String LEASE_IS_PREPARER = "LEASE_IS_PREPARER";
 

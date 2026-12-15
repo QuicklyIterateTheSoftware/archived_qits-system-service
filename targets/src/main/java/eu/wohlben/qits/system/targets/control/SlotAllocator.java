@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -99,30 +100,45 @@ import java.util.UUID;
  * builder of 1 build(s) at a time} when pinned, else {@value #NO_BUILDER_ROOM}.
  *
  * <p><b>RELEASE is counted in MB, not slots</b> (qits-3371). A target offers release memory {@code
- * P} in MB ({@code max_release_memory}, null is 0), and a RELEASE lease asks for {@code u} MB. With
- * {@code U} the MB its GRANTED, RUNNING and ENDING RELEASE leases take, a RELEASE lease fits when
+ * P} in MB ({@code max_release_memory}, null is 0). A lease of a type that uses it (RELEASE and
+ * IMAGE_BUILD, {@link SlotType#usesReleaseMemory}) holds {@code h = max(u, ⌈l⌉)} MB of it ({@link
+ * ReleasePool#hold}, qits-3950): {@code u} the MB it asks for, {@code l} its container's memory
+ * limit in MB. A 0 MB request container or preparer under the 128m idle limit holds 128; a
+ * container grown to 3000 MB holds 3000. With {@code U} the MB its GRANTED, RUNNING
+ * and ENDING leases of those types hold, a lease fits when
  *
  * <pre>
- *   P &gt; 0  and  U + u ≤ P
+ *   P &gt; 0  and  U + h ≤ P
  * </pre>
  *
- * whatever the number of leases: a 4000 MB lease on an 8000 MB target leaves 4000. RELEASE leases
+ * whatever the number of leases: a 4000 MB lease on an 8000 MB target leaves 4000. A request
+ * container or a preparer at 0 MB runs under the small idle limit ({@code release.idle-memory},
+ * 128m) and holds that; its owner grows it for each command and gives the memory back after
+ * (qits-3950), so the pool holds what runs, never what waits. These leases
  * take no slot: they are left out of {@code n_total} and of the slot rule, and the slot rule never
- * grants one. There is no reservation, maximum or sign-in for them.
+ * grants one. There is no reservation, maximum or sign-in for them. A lease that holds more than
+ * {@code P} never fits there, and says so.
  *
  * <p><b>The pool is held back from the memory, so nothing is charged twice</b>. {@code P × 1 MB} is
  * taken off the target's capacity {@code C} before any other lease is placed ({@code
- * TargetAllocation.capacityOf}), as the node reserve is: the other types never use it, so a free MB
- * of the pool is always there for a RELEASE lease. A RELEASE lease with {@code u > 0} is charged to
- * the pool only, never to {@code M}. A RELEASE lease with {@code u = 0} — a checkout or dependency
- * step — takes nothing from the pool; it runs under a small fixed limit ({@code
- * qits.system.targets.release.checkout-memory}), which is charged to {@code M} and checked by the
- * memory conjunct like any other lease's limit. A RELEASE lease is placed on the available target
- * with the most free release MB, then the name.
+ * TargetAllocation.capacityOf}), as the node reserve is: the other types never use it. A lease of a
+ * release type is charged to the pool only, never to {@code M}, whatever its {@code u}. Before
+ * qits-3950 a 0 MB lease took nothing from the pool and was charged to {@code M}: the pool read 0
+ * used while 22 request containers and a preparer filled the memory kept for every other lease, and
+ * every placement went to the biggest pool. A lease is placed on the available target with room
+ * that is least loaded: the largest share of its pool open (held, waited for and bound for it taken
+ * off), so work spreads over every release target in proportion to what each offers.
  *
  * <p><b>The order.</b> One queue across types, {@code priority desc, requested_at asc} (the lease id
  * breaks a tie, so a pass is deterministic). Each lease is considered on its own: one that cannot be
- * placed does not hold back the ones behind it. A lease pinned to a target — by {@code
+ * placed does not hold back the ones behind it — except in a release pool (qits-3950). There a
+ * lease or a growth bound to a target (pinned, by its volume, or a growth of a lease placed there)
+ * that waits for pool memory keeps what it asks for: the MB it waits for are held back from every
+ * ask behind it on that target ({@link ReleasePool#reserved}) in that pass. So each pool is served
+ * oldest first: memory that frees goes to the oldest ask, a small ask never passes a big one that
+ * waits on the same target, and a big one never starves. This costs some idle memory while a big
+ * ask waits for running commands to end; it never deadlocks, as a waiting ask holds nothing and
+ * every running command ends. An ask that never fits (more than the pool) holds nothing back. A lease pinned to a target — by {@code
  * pin_target_id} or by its work volume — is considered on that target only; any other goes to the
  * target with the most free slots, ties broken by name. An unpinned lease that avoids a target
  * ({@code avoid_target_id}, qits-2382) is chosen by that rule among every other target first, and
@@ -176,14 +192,15 @@ public final class SlotAllocator {
 
   /**
    * A target's release memory as this pass sees it (qits-3371): {@code total}, the MB it offers (0:
-   * none); {@code used}, the MB its GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD leases take.
+   * none); {@code used}, the MB its GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD leases hold
+   * ({@link #hold}, qits-3950).
    *
    * <p>{@code builder} and {@code building} (qits-3886): the MB of the target's shared buildkitd
    * ({@code builder_memory_bytes} in MB; 0 when the runner reports none, then nothing is checked)
    * and the MB its occupying IMAGE_BUILD leases take. Every IMAGE_BUILD lease's build runs in that
    * one builder's cgroup, so the pool alone let six 4000 MB builds into an 8 GiB builder.
    */
-  public record ReleasePool(int total, int used, int builder, int building) {
+  public record ReleasePool(int total, int used, int builder, int building, int reserved) {
 
     /** No release memory offered. */
     public static final ReleasePool NONE = new ReleasePool(0, 0);
@@ -193,6 +210,12 @@ public final class SlotAllocator {
       used = Math.max(0, used);
       builder = Math.max(0, builder);
       building = Math.max(0, building);
+      reserved = Math.max(0, reserved);
+    }
+
+    /** A pool with nothing held back for asks before this one. */
+    public ReleasePool(int total, int used, int builder, int building) {
+      this(total, used, builder, building, 0);
     }
 
     /** A pool on a target whose builder is not known: no IMAGE_BUILD is held by the builder. */
@@ -214,7 +237,7 @@ public final class SlotAllocator {
           builderBytes == null || builderBytes <= 0
               ? 0
               : (int) Math.min(Integer.MAX_VALUE, builderBytes / (1024L * 1024L));
-      return new ReleasePool(total, used, mb, building);
+      return new ReleasePool(total, used, mb, building, reserved);
     }
 
     /** Whether the builder is known, and so holds IMAGE_BUILD leases. */
@@ -241,21 +264,54 @@ public final class SlotAllocator {
       return total > 0;
     }
 
+    /**
+     * The MB a lease of a release type holds of the pool (qits-3950): the larger of the {@code
+     * units} it asks for and its container's memory limit {@code limitBytes}, rounded up to whole
+     * MB. A 0 MB lease under the 128m idle limit holds 128; one grown to 3000 MB holds 3000.
+     */
+    public static int hold(int units, long limitBytes) {
+      long limitMb = limitBytes <= 0 ? 0 : (limitBytes + MB_BYTES - 1) / MB_BYTES;
+      return (int) Math.min(Integer.MAX_VALUE, Math.max(Math.max(0, units), limitMb));
+    }
+
     /** The MB still free, never below 0. */
     public int free() {
       return Math.max(0, total - used);
     }
 
-    ReleasePool plus(int units) {
-      return plus(units, false);
+    /**
+     * The MB free that no ask before this one waits for (qits-3950): {@link #free()} less {@code
+     * reserved}, never below 0. What a lease may take now.
+     */
+    public int open() {
+      return Math.max(0, free() - reserved);
     }
 
-    /** One more lease of {@code units} MB; one more image build on the builder when {@code build}. */
-    ReleasePool plus(int units, boolean build) {
-      int mb = Math.max(0, units);
-      return new ReleasePool(total, used + mb, builder, build ? building + mb : building);
+    /** The same pool with {@code mb} more held back for an ask that waits (qits-3950). */
+    ReleasePool reserving(int mb) {
+      return new ReleasePool(total, used, builder, building, reserved + Math.max(0, mb));
+    }
+
+    ReleasePool plus(int held) {
+      return plus(held, 0);
+    }
+
+    /**
+     * One more lease that holds {@code held} MB of the pool and sends {@code building} MB of image
+     * builds to the builder (0 for a lease that builds nothing).
+     */
+    ReleasePool plus(int held, int building) {
+      return new ReleasePool(
+          total,
+          used + Math.max(0, held),
+          builder,
+          this.building + Math.max(0, building),
+          reserved);
     }
   }
+
+  /** One MB in bytes: docker's {@code m}. */
+  private static final long MB_BYTES = 1024L * 1024L;
 
   /** What a target offers, as of this pass. */
   public record TargetSlots(
@@ -410,12 +466,12 @@ public final class SlotAllocator {
     }
 
     /**
-     * One more lease as {@code request} asks (qits-3371): a RELEASE lease that takes MB counts in the
-     * pool and not in the memory; any other, a 0 MB RELEASE lease too, as {@link #plus(SlotType,
-     * long, boolean)}.
+     * One more lease as {@code request} asks: a lease of a release type counts in the pool at what it
+     * holds ({@link Request#poolHold}, qits-3950) and never in the memory; any other as {@link
+     * #plus(SlotType, long, boolean)}.
      */
     TargetSlots plus(Request request) {
-      if (!request.type().usesReleaseMemory() || request.releaseUnits() <= 0) {
+      if (!request.type().usesReleaseMemory()) {
         return plus(request.type(), request.chargeBytes(), request.builds());
       }
       Map<SlotType, Integer> next = new EnumMap<>(used);
@@ -432,7 +488,9 @@ public final class SlotAllocator {
           signedIn,
           memory,
           builder,
-          release.plus(request.releaseUnits(), request.type() == SlotType.IMAGE_BUILD));
+          release.plus(
+              request.poolHold(),
+              request.type() == SlotType.IMAGE_BUILD ? request.releaseUnits() : 0));
     }
   }
 
@@ -498,7 +556,9 @@ public final class SlotAllocator {
    * A queued lease. {@code pinnedTo} is its pin or its work volume's target, else null; {@code
    * chargeBytes} its {@code spec.limits.memory} ({@link DockerSizes#charge}); {@code avoiding} the
    * target it would rather not land on, else null — ignored when it is pinned; {@code releaseUnits}
-   * the MB of release memory a RELEASE lease takes (qits-3371), 0 on any other.
+   * the MB of release memory a RELEASE lease takes (qits-3371), 0 on any other. {@code run} names
+   * the release request a release-type ask works for, and {@code runStartedAt} when that request
+   * started (qits-3950): its order key. Both null for any other ask.
    */
   public record Request(
       UUID leaseId,
@@ -509,10 +569,64 @@ public final class SlotAllocator {
       long chargeBytes,
       UUID avoiding,
       boolean builds,
-      int releaseUnits) {
+      int releaseUnits,
+      String run,
+      Instant runStartedAt) {
 
     public Request {
       releaseUnits = Math.max(0, releaseUnits);
+    }
+
+    /** A request of no release run. */
+    public Request(
+        UUID leaseId,
+        SlotType type,
+        int priority,
+        Instant requestedAt,
+        UUID pinnedTo,
+        long chargeBytes,
+        UUID avoiding,
+        boolean builds,
+        int releaseUnits) {
+      this(
+          leaseId, type, priority, requestedAt, pinnedTo, chargeBytes, avoiding, builds,
+          releaseUnits, null, null);
+    }
+
+    /** This request, as work of the release run {@code run} that started at {@code startedAt}. */
+    public Request forRun(String run, Instant startedAt) {
+      return forRun(run, startedAt, priority);
+    }
+
+    /**
+     * This request, as work of the release run {@code run} that started at {@code startedAt}, at
+     * the run's {@code priority} (qits-3950: every ask of a run goes at its request's priority).
+     */
+    public Request forRun(String run, Instant startedAt, int priority) {
+      return new Request(
+          leaseId, type, priority, requestedAt, pinnedTo, chargeBytes, avoiding, builds,
+          releaseUnits, run, startedAt);
+    }
+
+    /** Whether this ask goes before {@code run} in the queue: higher priority, then started first. */
+    boolean after(RunKeep run) {
+      if (run.priority() != priority) {
+        return run.priority() > priority;
+      }
+      return runStartedAt != null && run.startedAt() != null && run.startedAt().isBefore(runStartedAt);
+    }
+
+    /** When it goes in the queue: its run's start, else when it was asked. */
+    public Instant orderedAt() {
+      return runStartedAt != null ? runStartedAt : requestedAt;
+    }
+
+    /**
+     * The MB this lease would hold of a target's release memory (qits-3950): {@link
+     * ReleasePool#hold} of its MB and its limit for a release type, 0 for any other.
+     */
+    public int poolHold() {
+      return type.usesReleaseMemory() ? ReleasePool.hold(releaseUnits, chargeBytes) : 0;
     }
 
     /** A lease that takes no release memory. */
@@ -571,17 +685,47 @@ public final class SlotAllocator {
     }
   }
 
-  /** The queue's order: priority desc, requested_at asc, lease id. */
+  /**
+   * The queue's order: priority desc, then the order key (qits-3950: a release run's start, so
+   * every ask of a run that started earlier goes first, whenever it was asked; else
+   * requested_at), then requested_at, then the lease id.
+   */
   public static final Comparator<Request> QUEUE_ORDER =
       Comparator.comparingInt((Request r) -> -r.priority())
+          .thenComparing(Request::orderedAt, Comparator.nullsLast(Comparator.naturalOrder()))
           .thenComparing(Request::requestedAt, Comparator.nullsLast(Comparator.naturalOrder()))
           .thenComparing(Request::leaseId);
+
+  /**
+   * A release run that runs on {@code target}, its work volume's (qits-3950): it started at {@code
+   * startedAt} and keeps {@code keepMb} more of the target's release memory for its next step than
+   * it holds now. No ask of a run that started after it may take that.
+   */
+  public record RunKeep(UUID target, String run, Instant startedAt, int keepMb, int priority) {
+
+    /** A run at priority 0. */
+    public RunKeep(UUID target, String run, Instant startedAt, int keepMb) {
+      this(target, run, startedAt, keepMb, 0);
+    }
+  }
 
   /**
    * One pass over {@code queue}, in {@link #QUEUE_ORDER}: a decision per request, in that order.
    */
   public static List<Decision> allocate(List<TargetSlots> targets, List<Request> queue) {
-    return place(stateOf(targets), queue);
+    return allocate(targets, queue, List.of());
+  }
+
+  /**
+   * {@link #allocate} with the release runs that run now (qits-3950): an ask of a run sees, on each
+   * target, the release memory less what every run that goes before it keeps there ({@link
+   * RunKeep}): one of a higher priority, or of the same that started first. A run's own asks use
+   * what it keeps; a run of a higher priority does not see what a lower one keeps, and takes what
+   * it frees, though it never stops a step that runs.
+   */
+  public static List<Decision> allocate(
+      List<TargetSlots> targets, List<Request> queue, List<RunKeep> runs) {
+    return place(stateOf(targets), queue, runs);
   }
 
   /** The targets by id, in their order: the state a pass grants into. */
@@ -595,17 +739,122 @@ public final class SlotAllocator {
 
   /** {@link #allocate}'s pass over {@code state}, which each grant updates in place. */
   private static List<Decision> place(Map<UUID, TargetSlots> state, List<Request> queue) {
+    return place(state, queue, List.of());
+  }
+
+  private static List<Decision> place(
+      Map<UUID, TargetSlots> state, List<Request> queue, List<RunKeep> runs) {
     List<Request> ordered = new ArrayList<>(queue);
     ordered.sort(QUEUE_ORDER);
+    // What each run still keeps, by target and run: its own grants this pass use it up.
+    Map<UUID, Map<String, int[]>> keeps = new HashMap<>();
+    Map<UUID, Map<String, RunKeep>> starts = new HashMap<>();
+    for (RunKeep run : runs) {
+      if (run.keepMb() > 0 && run.target() != null && run.run() != null) {
+        keeps.computeIfAbsent(run.target(), t -> new HashMap<>())
+            .put(run.run(), new int[] {run.keepMb()});
+        starts.computeIfAbsent(run.target(), t -> new HashMap<>()).put(run.run(), run);
+      }
+    }
     List<Decision> decisions = new ArrayList<>();
     for (Request request : ordered) {
-      Decision decision = decide(state, request);
+      Map<UUID, TargetSlots> view = viewFor(state, request, keeps, starts);
+      Decision decision = decide(view, request);
       if (decision.granted()) {
         state.computeIfPresent(decision.targetId(), (id, target) -> target.plus(request));
+        int[] own =
+            request.run() == null
+                ? null
+                : keeps.getOrDefault(decision.targetId(), Map.of()).get(request.run());
+        if (own != null) {
+          own[0] = Math.max(0, own[0] - request.poolHold());
+        }
+      } else {
+        UUID waitsOn = waitsOn(view, request);
+        if (waitsOn != null) {
+          // qits-3950: what it waits for is held back from every ask behind it on that target.
+          state.computeIfPresent(
+              waitsOn,
+              (id, target) -> target.withRelease(target.release().reserving(request.poolHold())));
+        }
       }
       decisions.add(decision);
     }
     return decisions;
+  }
+
+  /**
+   * The targets as {@code request} sees them (qits-3950): an ask of a release run sees on each
+   * target its release memory less what every run that started before it keeps there. Any other
+   * ask sees the targets as they are. The preparer's asks name no run: they see what is there.
+   */
+  private static Map<UUID, TargetSlots> viewFor(
+      Map<UUID, TargetSlots> state,
+      Request request,
+      Map<UUID, Map<String, int[]>> keeps,
+      Map<UUID, Map<String, RunKeep>> starts) {
+    if (!request.type().usesReleaseMemory() || request.run() == null || keeps.isEmpty()) {
+      return state;
+    }
+    Map<UUID, TargetSlots> view = null;
+    for (Map.Entry<UUID, Map<String, int[]>> on : keeps.entrySet()) {
+      int older = 0;
+      for (Map.Entry<String, int[]> run : on.getValue().entrySet()) {
+        RunKeep other = starts.get(on.getKey()).get(run.getKey());
+        if (!run.getKey().equals(request.run()) && other != null && request.after(other)) {
+          older += run.getValue()[0];
+        }
+      }
+      TargetSlots target = state.get(on.getKey());
+      if (older > 0 && target != null) {
+        if (view == null) {
+          view = new LinkedHashMap<>(state);
+        }
+        view.put(on.getKey(), target.withRelease(target.release().reserving(older)));
+      }
+    }
+    return view == null ? state : view;
+  }
+
+  /**
+   * Where {@code request}, which was not granted, waits for release memory alone (qits-3950): its
+   * pin or volume's target; for an unpinned ask of a release run, the target where the most is
+   * open, so a run's image build that waits holds its turn on every target's next free memory
+   * against the runs after it. Null when it waits for nothing it could hold back.
+   */
+  private static UUID waitsOn(Map<UUID, TargetSlots> view, Request request) {
+    if (request.pinnedTo() != null) {
+      return waitsForPool(view.get(request.pinnedTo()), request) ? request.pinnedTo() : null;
+    }
+    if (request.run() == null || !request.type().usesReleaseMemory()) {
+      return null;
+    }
+    TargetSlots best = null;
+    for (TargetSlots target : view.values()) {
+      if (target.id().equals(request.avoiding())
+          || !waitsForPool(target, request)) {
+        continue;
+      }
+      if (best == null || target.release().open() > best.release().open()) {
+        best = target;
+      }
+    }
+    return best == null ? null : best.id();
+  }
+
+  /**
+   * Whether {@code request}, bound to {@code target}, waits there for pool memory alone (qits-3950):
+   * the target is available and offers it, the ask fits the whole pool, and only the MB free (less
+   * what older asks wait for) are short. Such an ask holds back what it waits for. An ask that never
+   * fits, or waits for the builder or a target that is away, holds back nothing.
+   */
+  static boolean waitsForPool(TargetSlots target, Request request) {
+    if (target == null || !request.type().usesReleaseMemory() || !target.available()) {
+      return false;
+    }
+    ReleasePool pool = target.release();
+    int hold = request.poolHold();
+    return pool.offered() && hold <= pool.total() && hold > pool.open();
   }
 
   /**
@@ -670,7 +919,7 @@ public final class SlotAllocator {
 
   /**
    * {@link #grantable} for RELEASE (qits-3371), counted in MB, not leases: {@code held} is the MB the
-   * target's RELEASE leases take now, {@code grantable} the MB still free once the queue is placed
+   * target's RELEASE and IMAGE_BUILD leases hold now ({@link ReleasePool#hold}, qits-3950), {@code grantable} the MB still free once the queue is placed
    * (0 on a target that is not available or offers none), {@code detail} why it is 0. For
    * IMAGE_BUILD (qits-3886) the MB free is also bounded by its builder's free MB while an image
    * build runs there.
@@ -681,7 +930,7 @@ public final class SlotAllocator {
     for (TargetSlots before : targets) {
       TargetSlots target = state.get(before.id());
       String stoppedBy = releaseRefusal(target, type, 1, 0);
-      int free = stoppedBy == null ? target.release().free() : 0;
+      int free = stoppedBy == null ? target.release().open() : 0;
       if (stoppedBy == null
           && type == SlotType.IMAGE_BUILD
           && target.release().builderKnown()
@@ -771,10 +1020,12 @@ public final class SlotAllocator {
   }
 
   /**
-   * The unpinned rule for a RELEASE lease (qits-3371) over {@code candidates}: the most free release
-   * MB, then the name; else why not.
+   * The unpinned rule for a lease of a release type (qits-3371) over {@code candidates}: of those
+   * with room, the least loaded ({@link #morePoolFree}); else why not. Only the pool and, for IMAGE_BUILD, the builder are
+   * asked: the lease is charged to nothing else (qits-3950).
    */
   private static Decision chooseRelease(Iterable<TargetSlots> candidates, Request request) {
+    int hold = request.poolHold();
     TargetSlots best = null;
     boolean offered = false;
     boolean poolShort = false;
@@ -784,7 +1035,7 @@ public final class SlotAllocator {
         continue;
       }
       offered = true;
-      if (request.releaseUnits() > target.release().free()) {
+      if (hold > target.release().open()) {
         poolShort = true;
         continue;
       }
@@ -793,14 +1044,7 @@ public final class SlotAllocator {
         builderShort = true;
         continue;
       }
-      if (releaseRefusal(target, request.type(), request.releaseUnits(), request.chargeBytes())
-          != null) {
-        continue;
-      }
-      if (best == null
-          || target.release().free() > best.release().free()
-          || (target.release().free() == best.release().free()
-              && target.name().compareTo(best.name()) < 0)) {
+      if (best == null || morePoolFree(target, 0, best, 0)) {
         best = target;
       }
     }
@@ -811,50 +1055,115 @@ public final class SlotAllocator {
     if (!offered) {
       detail = NO_RELEASE_TARGET;
     } else if (poolShort) {
-      detail = "no target has " + request.releaseUnits() + " MB of release memory free";
-    } else if (builderShort) {
-      detail = "no target's builder has " + request.releaseUnits() + " MB free for an image build";
+      detail = "no target has " + hold + " MB of release memory free";
     } else {
-      detail = "no target has memory for " + sized(SlotType.RELEASE, request.chargeBytes());
+      detail = "no target's builder has " + request.releaseUnits() + " MB free for an image build";
     }
     return new Decision(request.leaseId(), null, detail);
   }
 
   /**
+   * Whether {@code a}, with {@code aPending} MB already bound for it, is less loaded than {@code b}
+   * with {@code bPending} (qits-3950): the larger share of its pool still open once what is held,
+   * what older asks wait for and what is bound for it are taken off. Shares, not MB, so a burst
+   * spreads over every release target in proportion to what each offers, instead of filling the
+   * biggest first. More MB open, then the name, break a tie.
+   */
+  private static boolean morePoolFree(TargetSlots a, long aPending, TargetSlots b, long bPending) {
+    long freeA = a.release().open() - aPending;
+    long freeB = b.release().open() - bPending;
+    long totalA = Math.max(1, a.release().total());
+    long totalB = Math.max(1, b.release().total());
+    long shareA = freeA * totalB;
+    long shareB = freeB * totalA;
+    if (shareA != shareB) {
+      return shareA > shareB;
+    }
+    return freeA > freeB || (freeA == freeB && a.name().compareTo(b.name()) < 0);
+  }
+
+  /**
    * Where a release request's work volume is commissioned before any lease mounts it (qits-3371):
-   * the available target that offers release memory with the most of it free, then the name; null
-   * when none. Every later lease of that work is pinned there by the volume.
+   * the available target that offers release memory and is least loaded ({@link #morePoolFree});
+   * null when none. Every later lease of that work is pinned there by the volume.
    */
   public static UUID volumeTarget(List<TargetSlots> targets) {
+    return volumeTarget(targets, Map.of());
+  }
+
+  /**
+   * {@link #volumeTarget(List)} with {@code pending}: per target, the MB already bound for its pool
+   * but not yet held — its QUEUED leases pinned there and the volumes it holds that no lease runs on
+   * yet (qits-3950, {@code TargetAllocation.volumeTargetInTransaction}). Its free MB less that is
+   * what ranks it, so a burst of requests opened before their first container runs spreads across
+   * the targets instead of landing on one. It may go below 0; it only ranks, it never refuses.
+   */
+  public static UUID volumeTarget(List<TargetSlots> targets, Map<UUID, Long> pending) {
+    return volumeTarget(targets, pending, Map.of(), Map.of());
+  }
+
+  /**
+   * {@link #volumeTarget(List, Map)} bounded by what each target runs at once (qits-3950): a target
+   * that already holds {@code concurrency} provisioned requests ({@code provisioned}) takes no more.
+   * A target missing from {@code concurrency} is not bounded. Null when every target is full: the
+   * request waits unprovisioned and is placed once a provisioned one ends.
+   */
+  public static UUID volumeTarget(
+      List<TargetSlots> targets,
+      Map<UUID, Long> pending,
+      Map<UUID, Integer> provisioned,
+      Map<UUID, Integer> concurrency) {
     TargetSlots best = null;
     for (TargetSlots target : targets) {
       if (!target.available() || !target.release().offered()) {
         continue;
       }
+      Integer bound = concurrency.get(target.id());
+      if (bound != null && provisioned.getOrDefault(target.id(), 0) >= bound) {
+        continue;
+      }
       if (best == null
-          || target.release().free() > best.release().free()
-          || (target.release().free() == best.release().free()
-              && target.name().compareTo(best.name()) < 0)) {
+          || morePoolFree(
+              target,
+              pending.getOrDefault(target.id(), 0L),
+              best,
+              pending.getOrDefault(best.id(), 0L))) {
         best = target;
       }
     }
     return best == null ? null : best.id();
   }
 
+  /**
+   * How many release requests {@code target} runs at once (qits-3950), so how many it is given
+   * ahead: its release memory in requests of {@code requestMb} (a request's build,
+   * {@code release.image-build-memory}), bounded by its builder's width when it reports one (every
+   * request's image builds go through that one builder). At least 1 while it offers any.
+   */
+  public static int releaseConcurrency(int poolMb, Integer builderWidth, int requestMb) {
+    if (poolMb <= 0) {
+      return 0;
+    }
+    int byMemory = requestMb <= 0 ? Integer.MAX_VALUE : poolMb / requestMb;
+    int bound = builderWidth == null || builderWidth <= 0 ? byMemory : Math.min(byMemory, builderWidth);
+    return Math.max(1, bound);
+  }
+
   /** The detail of a RELEASE lease when no available target offers release memory (qits-3371). */
   public static final String NO_RELEASE_TARGET = "no target offers release memory";
 
   /**
-   * Why {@code target} would not take a RELEASE lease of {@code units} MB charged {@code
-   * chargeBytes} now (qits-3371); null when it would. A lease of 0 MB takes nothing from the pool,
-   * but its fixed limit must fit the target's memory.
+   * Why {@code target} would not take a RELEASE lease of {@code units} MB under a {@code
+   * chargeBytes} limit now (qits-3371); null when it would.
    */
   static String releaseRefusal(TargetSlots target, int units, long chargeBytes) {
     return releaseRefusal(target, SlotType.RELEASE, units, chargeBytes);
   }
 
   /**
-   * {@link #releaseRefusal(TargetSlots, int, long)} for a lease of {@code type}: an IMAGE_BUILD
+   * Why {@code target} would not take a lease of the release type {@code type} that asks {@code
+   * units} MB under a {@code chargeBytes} limit now; null when it would. The lease holds {@link
+   * ReleasePool#hold} MB of the pool and is asked against the pool alone (qits-3950); an IMAGE_BUILD
    * lease must also fit the target's builder (qits-3886, {@link ReleasePool#builderFits}).
    */
   static String releaseRefusal(TargetSlots target, SlotType type, int units, long chargeBytes) {
@@ -867,7 +1176,17 @@ public final class SlotAllocator {
     if (!target.release().offered()) {
       return "target " + target.name() + " offers no release memory";
     }
-    if (units > target.release().free()) {
+    int hold = ReleasePool.hold(units, chargeBytes);
+    if (hold > target.release().total()) {
+      return "target "
+          + target.name()
+          + " offers "
+          + target.release().total()
+          + " MB of release memory, less than the "
+          + hold
+          + " MB this lease holds: it never fits there";
+    }
+    if (hold > target.release().free()) {
       return "target "
           + target.name()
           + " has "
@@ -875,13 +1194,22 @@ public final class SlotAllocator {
           + " of "
           + target.release().total()
           + " MB of release memory free, not "
-          + units;
+          + hold;
+    }
+    if (hold > target.release().open()) {
+      return "target "
+          + target.name()
+          + " has "
+          + target.release().free()
+          + " of "
+          + target.release().total()
+          + " MB of release memory free, but "
+          + target.release().reserved()
+          + " MB of it go first to what was asked before; this waits for "
+          + hold;
     }
     if (type == SlotType.IMAGE_BUILD && !target.release().builderFits(units)) {
       return builderShort(target, units);
-    }
-    if (units == 0 && !memoryFits(target, SlotType.RELEASE, chargeBytes)) {
-      return "target " + target.name() + " has no memory for " + sized(SlotType.RELEASE, chargeBytes);
     }
     return null;
   }
@@ -917,7 +1245,8 @@ public final class SlotAllocator {
 
   /**
    * {@link #refusal(TargetSlots, SlotType, long)} for a lease that builds when {@code builds}. A
-   * RELEASE lease is asked as one of 0 MB ({@link #releaseRefusal}).
+   * lease of a release type is asked as one of 0 MB under {@code chargeBytes} ({@link
+   * #releaseRefusal}).
    */
   static String refusal(TargetSlots target, SlotType type, long chargeBytes, boolean builds) {
     if (type.usesReleaseMemory()) {

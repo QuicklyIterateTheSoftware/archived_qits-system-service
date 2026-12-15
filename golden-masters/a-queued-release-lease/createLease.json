@@ -17,11 +17,11 @@
     },
     "image": "registry.qits.wohlben.eu/qits/build-images/maven:2026.1",
     "limits": {
-      "memory": "1g"
+      "memory": "128m"
     },
     "user": "1000"
   },
-  "specHash": "5b9ab50ee4fc2eac239460068271fc97871d3ed8c6e4cb1f397e47fb8c00c498",
+  "specHash": "9b0fde1a552baa62b4b495027f1250b289765d3245486f8b47c32be89d2982c0",
   "adopt": null,
   "exitCode": null,
   "detail": null,

@@ -124,16 +124,51 @@ concurrent 6g leases, not four, once it takes CI. Change it in
 `TargetAllocatorTest` first: the dossier's worked example is the first table there.
 
 **RELEASE is a pool of MB, not slots** (qits-3371). `SlotAllocator.ReleasePool`: a target offers
-`P` MB (`max_release_memory`), its RELEASE leases take `U`, and a RELEASE lease of `u` MB fits when
-`P > 0 and U + u ≤ P`, whatever their number. RELEASE is left out of `n_total`, the slot rule, the
-reservations and `slotsByMemory`; `fits` never grants it. `P × 1 MB` comes off `C` in
-`TargetAllocation.capacityOf`, like the reserve, and `committedInTransaction` leaves out every lease
-with `release_memory > 0`: the pool is charged once, by the pool. A 0 MB RELEASE lease (checkout,
-dependencies) takes nothing from the pool and is charged its fixed limit (`release.checkout-memory`)
-in `M`. `Leases.releaseLimit` writes the container limit (`<u>m`, or the checkout limit) over the
-owner's. A volume is held with no lease by `WorkVolumes.commission` (`PUT /work-volumes/{workKey}`,
-RELEASE tenants only), on `SlotAllocator.volumeTarget`; the estate's `workVolumes` names every
-volume a target holds so the runner makes it. The capacity read answers MB for RELEASE.
+`P` MB (`max_release_memory`). Every RELEASE and IMAGE_BUILD lease holds `h = max(u, ⌈limit⌉)` MB of
+it (`ReleasePool.hold`, `TargetAllocation.poolHoldOf`, qits-3950): `u` its MB, `limit` the memory
+its container runs under (the estate's per-lease `memory`, else `spec.limits.memory`). The pool is
+the ONE budget for all release work on a target (qits-3950): a request container or a preparer at 0
+MB runs under `release.idle-memory` (128m) and holds 128; its owner grows it for each command and
+gives it back after, so the pool holds what runs, never what waits. There is no standing preparer
+budget. Its leases hold `U`, and a lease fits when `P > 0 and U + h ≤ P`, whatever their number;
+one with `h > P` never fits there and says so. Each pool is served oldest first: a lease or growth
+bound to a target that waits for pool memory holds back what it waits for from every ask behind it
+in that pass (`ReleasePool.reserved`, `open()`), so a small ask never passes a big one there and a
+big one never starves; an ask that never fits holds nothing back. Release leases are asked against the pool only and charged to nothing else:
+`P × 1 MB` comes off `C` in `TargetAllocation.capacityOf`, like the reserve, and
+`committedInTransaction` leaves out every lease of a release type. RELEASE is left out of `n_total`,
+the slot rule, the reservations and `slotsByMemory`; `fits` never grants it. Placement takes the
+least loaded target with room: the largest share of its pool open once held, waited-for and bound
+MB are off (`morePoolFree`), so a burst spreads over every release target by its budget
+(`aBurstOfTwentyRequestsSpreadsOverEveryReleaseTargetByItsBudget`). A target holds only as many provisioned
+requests (volumes a live lease mounts, or held under `release.provision-grace`, 10m, ago and never
+mounted; never purged ones) as it runs at once: its release memory in
+`release.image-build-memory` builds, bounded by its builder's width (`releaseConcurrency`). When
+every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
+asks again later. Release runs go in order (qits-3950): a run is
+one release request, the work of a `rel-` work key with a volume, and its order key is its priority
+(the highest of its live leases', the request's priority as qits-release sends it), then when its
+volume was held, then ask time. Every release-type ask of a run (its leases, growths and image
+builds, on its target and, unpinned, across targets) goes by that key, so a run of a higher priority
+goes first, and of the same priority the one that started first, whenever it asks. Asking again for
+a live owner ref at another priority (still 409 `LEASE_EXISTS`) moves every live lease of its run
+to that priority: the owner re-ranks a request's work as its priority changes. A run that runs (a live lease)
+keeps on its volume's target `max(peak, release.image-build-memory)` less what it holds there
+(`WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run after it in that order may take
+that, so it keeps its turn between its steps. A run of a higher priority does not see what a lower
+one keeps; it takes what that one frees, and never stops a step that runs. A waiting unpinned ask holds back what it waits for on
+the target with the most open. The preparer's growths take the oldest run's key there and see no
+keeps: every run's checkout runs in it. Before qits-3950 a 0 MB lease took nothing from the pool and was
+charged in `M`: the pool read 0 used, every placement went to the biggest offer, and 22 containers
+starved the workstation's preparer for 5 hours (2026-12-15). `releaseUsedInTransaction` is the one
+figure placement, the target view's `releaseMemory` and the capacity read show.
+`Leases.releaseLimit` writes the container limit (`<u>m`, or the checkout limit) over the owner's.
+A volume is held with no lease by `WorkVolumes.commission` (`PUT /work-volumes/{workKey}`, RELEASE
+tenants only), on `SlotAllocator.volumeTarget`, which ranks by pool free less what is bound there
+and not held yet (`TargetAllocation.pendingReleaseInTransaction`: QUEUED release leases pinned
+there, waiting growths, and the checkout limit for each release volume no live lease mounts), so a
+burst of requests spreads; the estate's `workVolumes` names every volume a target holds so the
+runner makes it. The capacity read answers MB for RELEASE.
 `ReleaseAllocatorTest` is the table; `ReleaseLeasesTest` the APIs and the volume's life.
 IMAGE_BUILD takes MB of the same pool and is also held by the target's builder (qits-3886,
 `ReleasePool.builderFits`): `G = 0 or G + u ≤ B_MB`, `G` the MB of its occupying IMAGE_BUILD leases
@@ -160,12 +195,19 @@ its env keys only, never a value. At most 4 run in a lease, `release.preparer-co
 preparer, one at a time per work key there. A start may carry the caller's `key` (`start_key`,
 unique per lease): a repeat answers the command it made (200), unless that one never reached its
 runner. Repository code is trusted: no wall between requests.
-`PUT /leases/{id}/memory` (`Leases.resize`) resizes a RELEASE lease in place: a growth waits in
-`release_memory_requested`, queued with the QUEUED RELEASE leases (`TargetAllocation.growthOf`);
-the estate's per-lease `memory` carries the limit, `release.checkout-memory` at 0 MB.
-`ReleasePreparers` keeps one standing preparer lease (role PREPARER, 0 MB, limit
-`release.preparer-memory`) on every target that offers release memory, from the spec of
-`/release-preparer`; an abandon never fails it. `ReleaseExecTest` holds them.
+`PUT /leases/{id}/memory` (`Leases.resize`) resizes a RELEASE lease in place, a request container
+or a preparer alike: a size that holds no more of the pool than the lease holds now applies at once
+(`poolHoldAt` ≤ `poolHoldOf`; 50 MB to 0 grows, to the 128m idle limit); a growth larger than the
+target's whole pool is refused (409 `RELEASE_MEMORY_NEVER_FITS`: raise the target's release memory),
+and one queued before the pool was lowered under it is not queued (its detail says so); any other
+waits in `release_memory_requested` for the MB it lacks, queued with the QUEUED RELEASE leases
+(`TargetAllocation.growthOf`); the estate's per-lease `memory` carries the limit,
+`release.idle-memory` at 0 MB. `ReleasePreparers` keeps one standing preparer lease (role
+PREPARER, 0 MB, so the idle limit until its owner grows it) on every target that offers release
+memory, from the spec of `/release-preparer`; an abandon never fails it. V28 gave every live
+RELEASE lease at 0 MB the MB of the limit it ran under, so the deploy shrank no container under a
+running command. `ReleaseExecTest` holds them; `ReleaseAllocatorTest` replays 2026-12-15 (22
+requests on 10000 MB) pass by pass.
 
 **A RELEASE lease may name its repository, of its own project only** (qits-3545). `POST /leases`
 takes `repository: {projectId, name}`; `Leases.requireRepository` refuses it on any other type
