@@ -670,6 +670,20 @@ public class TargetRegistry implements TargetPresence {
     }
   }
 
+  /**
+   * The node's CPUs (qits-3958): written to the row; a pass when that moved whether they are busy,
+   * so release work that waited for them is placed.
+   */
+  public void onCpu(Session session, TargetFrames.NodeCpu cpu) {
+    try {
+      if (targets.recordCpu(session.targetId, cpu.cores(), cpu.load())) {
+        allocation.requestPass();
+      }
+    } catch (RuntimeException e) {
+      LOG.warnf("Target %s's CPUs were not recorded: %s", session.targetName, e.toString());
+    }
+  }
+
   /** The node's sign-in, as last probed: written to the row, announced when it changed. */
   public void onLoginState(Session session, LoginState login) {
     session.loginSeen = true;

@@ -102,6 +102,8 @@ erDiagram
     jsonb capabilities
     uuid causation_id
     string client_id
+    int cpu_count
+    double cpu_load
     instant created_at "not null"
     string credential_volume
     string description

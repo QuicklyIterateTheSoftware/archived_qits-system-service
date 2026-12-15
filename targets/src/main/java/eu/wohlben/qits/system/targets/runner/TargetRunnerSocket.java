@@ -126,7 +126,10 @@ public class TargetRunnerSocket {
         }
       }
       case Heartbeat ignored -> registry.onHeartbeat(session);
-      case Inventory inventory -> registry.onInventory(session, inventory);
+      case Inventory inventory -> {
+        registry.onInventory(session, inventory);
+        registry.onCpu(session, frames.cpuOf(message));
+      }
       case LoginState login -> registry.onLoginState(session, login);
       case HealthChecked checked -> registry.onHealthChecked(session, checked);
       case SignInProgress progress -> registry.onSignInProgress(session, progress);
