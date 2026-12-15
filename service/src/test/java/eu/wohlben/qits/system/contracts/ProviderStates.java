@@ -1400,24 +1400,6 @@ public class ProviderStates {
     return setup;
   }
 
-  /** {@link #A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE}. */
-  private Setup aRunningReleaseLeaseWithAReadOnlyGitStore() {
-    Setup setup = tenantLease(RELEASES, LeaseState.RUNNING);
-    QuarkusTransaction.requiringNew()
-        .run(
-            () -> {
-              Lease lease = Lease.findById(UUID.fromString(LEASE_ID));
-              lease.spec =
-                  "{\"env\":{\"QITS_TOKEN\":\"qits_tok_lease\"},\"image\":\""
-                      + RELEASES.image()
-                      + "\",\"limits\":{\"memory\":\""
-                      + RELEASE_LEASE_MB
-                      + "m\"},\"mountPolicy\":\"GIT_READ_ONLY\",\"user\":\"1000\"}";
-            });
-    runner.answeringExec(ProviderStates::execAnswer);
-    return setup;
-  }
-
   /** {@link #A_RELEASE_LEASE_RUNNING_A_COMMAND}. */
   private Setup aReleaseLeaseRunningACommand() {
     Setup setup = tenantLease(RELEASES, LeaseState.RUNNING);
@@ -1467,6 +1449,24 @@ public class ProviderStates {
               row.endedAt = TargetRows.T0.minusSeconds(30);
               row.persist();
             });
+    return setup;
+  }
+
+  /** {@link #A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE}. */
+  private Setup aRunningReleaseLeaseWithAReadOnlyGitStore() {
+    Setup setup = tenantLease(RELEASES, LeaseState.RUNNING);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              Lease lease = Lease.findById(UUID.fromString(LEASE_ID));
+              lease.spec =
+                  "{\"env\":{\"QITS_TOKEN\":\"qits_tok_lease\"},\"image\":\""
+                      + RELEASES.image()
+                      + "\",\"limits\":{\"memory\":\""
+                      + RELEASE_LEASE_MB
+                      + "m\"},\"mountPolicy\":\"GIT_READ_ONLY\",\"user\":\"1000\"}";
+            });
+    runner.answeringExec(ProviderStates::execAnswer);
     return setup;
   }
 
