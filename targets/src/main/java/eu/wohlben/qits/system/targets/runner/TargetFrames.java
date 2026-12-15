@@ -106,13 +106,15 @@ public class TargetFrames {
   }
 
   /**
-   * A RELEASE lease's repository as the protocol's {@link LeaseRepository} (qits-3545): the lease's
+   * A RELEASE lease's repository as the protocol's {@link LeaseRepository} (qits-3545), or an image
+   * build's, which the runner then builds from git (qits-3952): the lease's
    * own project and the name {@code Leases.requireRepository} checked. Null on any other type,
    * without both, or for one the protocol cannot hold: the lease then runs without the mirror's
    * objects, and the estate still goes out.
    */
   static LeaseRepository repository(TargetAllocation.EstateEntry entry) {
-    if (entry.slotType() != eu.wohlben.qits.system.targets.entity.SlotType.RELEASE
+    if ((entry.slotType() != eu.wohlben.qits.system.targets.entity.SlotType.RELEASE
+            && entry.slotType() != eu.wohlben.qits.system.targets.entity.SlotType.IMAGE_BUILD)
         || entry.projectId() == null
         || entry.repository() == null) {
       return null;

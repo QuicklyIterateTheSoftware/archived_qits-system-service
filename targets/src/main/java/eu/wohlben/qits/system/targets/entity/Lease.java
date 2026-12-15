@@ -111,6 +111,23 @@ public class Lease extends PanacheEntityBase implements CausedRow {
     return PREPARER.equals(role);
   }
 
+  /**
+   * Whether this is an image build from the git host (qits-3952): an IMAGE_BUILD lease that names a
+   * repository. It reads nothing of its work volume, so the volume neither pins it nor is made
+   * where it runs: it goes to any release target with room.
+   */
+  public boolean buildsFromGit() {
+    return slotType == SlotType.IMAGE_BUILD && repository != null;
+  }
+
+  /**
+   * The work volume this lease mounts, by its work key: {@link #workKey}, or null for an image
+   * build from git (qits-3952), which keeps the key only to say whose release it is.
+   */
+  public String volumeKey() {
+    return buildsFromGit() ? null : workKey;
+  }
+
   /** One unit of release memory: 1 MB, docker's {@code m}. */
   public static final long MB = 1024L * 1024L;
 

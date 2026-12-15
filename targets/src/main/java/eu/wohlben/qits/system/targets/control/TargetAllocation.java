@@ -184,7 +184,8 @@ public class TargetAllocation {
     for (Lease lease : queue) {
       leases.put(lease.id, lease);
       UUID pinned = lease.pinTargetId;
-      if (lease.workKey != null) {
+      // qits-3952: an image build from git reads no volume, so its volume does not pin it.
+      if (lease.volumeKey() != null) {
         WorkVolume volume = WorkVolume.findById(new WorkVolume.Key(lease.ownerApp, lease.workKey));
         if (volume != null) {
           if (volume.purgeRequestedAt != null) {
@@ -230,7 +231,7 @@ public class TargetAllocation {
       lease.targetId = target.id;
       lease.grantedAt = now;
       lease.detail = null;
-      if (lease.workKey != null && !volumes.containsKey(lease.id)) {
+      if (lease.volumeKey() != null && !volumes.containsKey(lease.id)) {
         WorkVolume volume = new WorkVolume();
         volume.ownerApp = lease.ownerApp;
         volume.workKey = lease.workKey;
@@ -385,7 +386,7 @@ public class TargetAllocation {
                   queued++;
                 }
                 UUID pinned = lease.pinTargetId;
-                if (lease.workKey != null) {
+                if (lease.volumeKey() != null) {
                   WorkVolume volume =
                       WorkVolume.findById(new WorkVolume.Key(lease.ownerApp, lease.workKey));
                   if (volume != null) {
@@ -638,11 +639,11 @@ public class TargetAllocation {
     for (Lease lease :
         Lease.<Lease>list("state in ?1 and slotType in ?2", live, RELEASE_TYPES)) {
       String key = lease.ownerApp + "/" + lease.workKey;
-      if (lease.workKey != null) {
+      if (lease.volumeKey() != null) {
         mounted.add(key);
       }
       if (lease.state == LeaseState.QUEUED) {
-        WorkVolume volume = volumes.get(key);
+        WorkVolume volume = lease.volumeKey() == null ? null : volumes.get(key);
         UUID pinned = volume != null ? volume.targetId : lease.pinTargetId;
         if (pinned != null) {
           pending.merge(pinned, (long) requestOf(lease, pinned).poolHold(), Long::sum);
@@ -936,7 +937,7 @@ public class TargetAllocation {
                             desired(lease.state),
                             lease.spec,
                             lease.specHash,
-                            lease.workKey,
+                            lease.volumeKey(),
                             lease.adopt,
                             lease.generation,
                             memoryOf(lease),

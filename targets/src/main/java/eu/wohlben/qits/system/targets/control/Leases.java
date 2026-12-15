@@ -182,7 +182,7 @@ public class Leases {
 
   /**
    * A RELEASE lease's repository, checked (qits-3545): absent is none. Only a RELEASE lease names
-   * one (400), with a name the mirror can hold (400), and only of the lease's own project: 403
+   * one (400), or an IMAGE_BUILD lease that builds from git ({@link #requireGitBuild}, qits-3952), with a name the mirror can hold (400), and only of the lease's own project: 403
    * {@link TargetRefusal#REPOSITORY_NOT_IN_PROJECT} when the lease names no project or another
    * one. Repository code is trusted (owner ruling 2026-12-09), so this is the only wall: a lease
    * never reads another project's repositories.
@@ -192,8 +192,10 @@ public class Leases {
     if (repository == null) {
       return;
     }
-    if (request.slotType() != SlotType.RELEASE) {
-      throw TargetRefusal.badRequest("Only a RELEASE lease names a repository");
+    if (request.slotType() == SlotType.IMAGE_BUILD) {
+      requireGitBuild(request);
+    } else if (request.slotType() != SlotType.RELEASE) {
+      throw TargetRefusal.badRequest("Only a RELEASE or IMAGE_BUILD lease names a repository");
     }
     String name = repository.name();
     if (name == null || !REPOSITORY_NAME.matcher(name).matches() || name.endsWith(".git")) {
@@ -212,6 +214,49 @@ public class Leases {
               + ", the repository's "
               + repository.projectId());
     }
+  }
+
+  /** qits-3952: the spec variables that say where a git-context image build fetches from. */
+  static final String GIT_URL = "QITS_IMAGE_BUILD_GIT_URL";
+
+  static final String GIT_SHA = "QITS_IMAGE_BUILD_GIT_SHA";
+  static final String GIT_TOKEN = "QITS_IMAGE_BUILD_GIT_TOKEN";
+
+  private static final java.util.regex.Pattern COMMIT = java.util.regex.Pattern.compile("[0-9a-f]{40}");
+
+  /**
+   * An IMAGE_BUILD lease that names a repository builds from the git host (qits-3952), not from its
+   * work volume, so it is placed on any release target. 400 unless its build names no worktree and
+   * no output directory (no volume holds either) and its spec names the https address, the commit
+   * and the token. The runner checks them again.
+   */
+  static void requireGitBuild(NewLease request) {
+    JsonNode build = request.imageBuild();
+    if (build != null && (hasText(build, "worktree") || hasText(build, "outputDir"))) {
+      throw TargetRefusal.badRequest(
+          "An image build from the git host names no worktree and no outputDir: no volume holds"
+              + " them");
+    }
+    JsonNode env = request.spec() == null ? null : request.spec().get("env");
+    String url = env == null || !env.hasNonNull(GIT_URL) ? "" : env.get(GIT_URL).asText();
+    String sha = env == null || !env.hasNonNull(GIT_SHA) ? "" : env.get(GIT_SHA).asText();
+    if (!url.startsWith("https://")
+        || !COMMIT.matcher(sha).matches()
+        || env == null
+        || !env.hasNonNull(GIT_TOKEN)
+        || env.get(GIT_TOKEN).asText().isBlank()) {
+      throw TargetRefusal.badRequest(
+          "An image build from the git host names an https address, a commit and a token in "
+              + GIT_URL
+              + ", "
+              + GIT_SHA
+              + " and "
+              + GIT_TOKEN);
+    }
+  }
+
+  private static boolean hasText(JsonNode node, String field) {
+    return node.hasNonNull(field) && !node.get(field).asText().isBlank();
   }
 
   /**
