@@ -1,0 +1,4 @@
+# Deliberately empty (qits-3962). qits-release builds the image of a commit
+# that has a .gitmodules from the worktree, not from git. The node runners
+# before 2026.1215.173055 refuse an image build from git, and this release
+# is the one that moves them past it. Remove this file in the next release.
