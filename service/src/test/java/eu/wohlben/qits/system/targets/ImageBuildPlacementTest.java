@@ -12,6 +12,7 @@ import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
 import eu.wohlben.qits.systemrunner.protocol.LeaseEntry;
 import eu.wohlben.qits.systemrunner.protocol.LeaseRepository;
+import eu.wohlben.qits.systemrunner.protocol.NodeMemory;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -267,6 +268,112 @@ class ImageBuildPlacementTest {
     Lease moved = TargetRows.reload(git);
     assertEquals(LeaseState.GRANTED, moved.state, moved.detail);
     assertEquals(beta, moved.targetId);
+  }
+
+  /**
+   * qits-3957, the workstation's case: a 47 GiB target that offers 40000 MB of release memory is
+   * acked with that figure as its builder's budget, its runner reports a builder of 40000 MB, and
+   * eight 6000 MB image builds run six at once — not one. The pool and the builder agree: the
+   * seventh waits for both.
+   */
+  @Test
+  void aNodeWith40000MbOfReleaseMemoryRunsSixImageBuildsOf6000MbAtOnce() throws Exception {
+    UUID workstation = budgetTarget("workstation", 47 * GIB, 40000);
+    List<UUID> builds = gitBuilds(workstation, "ws", 8);
+    allocation.pass();
+
+    for (int i = 0; i < 6; i++) {
+      Lease l = TargetRows.reload(builds.get(i));
+      assertEquals(LeaseState.GRANTED, l.state, "build " + (i + 1) + ": " + l.detail);
+      assertEquals(workstation, l.targetId);
+    }
+    for (int i = 6; i < 8; i++) {
+      assertEquals(LeaseState.QUEUED, TargetRows.reload(builds.get(i)).state);
+    }
+  }
+
+  /** qits-3957: a laptop-sized target (13000 MB of release memory) runs what fits: two. */
+  @Test
+  void aLaptopSizedNodeRunsTheImageBuildsItsReleaseMemoryHolds() throws Exception {
+    UUID laptop = budgetTarget("laptop", 15 * GIB, 13000);
+    List<UUID> builds = gitBuilds(laptop, "lt", 4);
+    allocation.pass();
+
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(builds.get(0)).state);
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(builds.get(1)).state);
+    assertEquals(LeaseState.QUEUED, TargetRows.reload(builds.get(2)).state);
+  }
+
+  /**
+   * qits-3957: a changed release memory re-acks the runner with the new budget at once, so its
+   * builder follows; none offered leaves the key out, and the runner keeps its own builder.
+   */
+  @Test
+  void aChangedReleaseMemoryReAcksTheRunnerWithItsBuilderBudget() throws Exception {
+    UUID target = budgetTarget("delta", 47 * GIB, 40000);
+    FakeTargetRunner runner = runners.get(runners.size() - 1);
+    patchReleaseMemory(target, 20000);
+    runner.await(Ack.class, a -> Integer.valueOf(20000).equals(builderMemory(a)));
+    patchReleaseMemory(target, 0);
+    runner.await(Ack.class, a -> !a.extensions().containsKey("builderMemory"));
+  }
+
+  /**
+   * A connected target with {@code memory} that offers {@code releaseMb} of release memory, acked
+   * with it as its builder's budget, and whose runner then reports the builder it runs under it:
+   * the whole figure, its gate as many 8 GiB builds as that holds.
+   */
+  private UUID budgetTarget(String name, long memory, int releaseMb) throws Exception {
+    UUID target = UUID.randomUUID();
+    TargetRows.target(target, name, 4, "client-" + name, false);
+    TargetRows.memory(target, memory, 8 * GIB);
+    bearers.grant("Bearer runner-" + name, "client-" + name, "qits:target-runner");
+    FakeTargetRunner runner = FakeTargetRunner.dial(base, "Bearer runner-" + name);
+    runners.add(runner);
+    runner.hello(4, "qits-system-runner-dot-claude-" + name);
+    runner.await(Ack.class);
+    runner.await(Estate.class);
+    patchReleaseMemory(target, releaseMb);
+    runner.await(Ack.class, a -> Integer.valueOf(releaseMb).equals(builderMemory(a)));
+    long builder = releaseMb * 1024L * 1024L;
+    int width = (int) Math.max(1, builder / (8 * GIB));
+    runner.inventory(
+        List.of(), List.of(), new NodeMemory(null, null, null, memory, builder, width));
+    long deadline = System.currentTimeMillis() + 10_000;
+    while (!Long.valueOf(builder).equals(TargetRows.reloadTarget(target).builderMemoryBytes)) {
+      if (System.currentTimeMillis() > deadline) {
+        throw new AssertionError("the runner's builder report never arrived");
+      }
+      Thread.sleep(20);
+    }
+    return target;
+  }
+
+  private static void patchReleaseMemory(UUID target, int mb) {
+    admin()
+        .contentType("application/json")
+        .body("{\"releaseMemory\":" + mb + "}")
+        .patch(TARGETS + "/" + target)
+        .then()
+        .statusCode(200);
+  }
+
+  /** {@code count} git image builds of 6000 MB, each of its own request held on {@code on}. */
+  private static List<UUID> gitBuilds(UUID on, String prefix, int count) throws Exception {
+    UUID project = UUID.randomUUID();
+    List<UUID> builds = new ArrayList<>();
+    for (int i = 1; i <= count; i++) {
+      TargetRows.workVolume("qits-release", "rel-" + prefix + "-" + i, on);
+      builds.add(created(gitBuild("img-" + prefix + "-" + i, "rel-" + prefix + "-" + i, project)));
+      Thread.sleep(5);
+    }
+    return builds;
+  }
+
+  /** The {@code Ack}'s {@code builderMemory} (qits-3957), null when absent. */
+  private static Integer builderMemory(Ack ack) {
+    Object value = ack.extensions().get("builderMemory");
+    return value instanceof Number n ? n.intValue() : null;
   }
 
   /** An image build from git names its address, commit and token, and no worktree or export. */

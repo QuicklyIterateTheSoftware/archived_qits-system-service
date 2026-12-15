@@ -439,7 +439,7 @@ public class TargetAllocation {
                       capacityOf(target, reserve),
                       committed.getOrDefault(target.id, 0L),
                       lastCharges.get(target.id),
-                      Memory.builderOf(target.builderMemoryBytes)))
+                      builderChargeOf(target)))
               .withBuilder(
                   new SlotAllocator.Builder(
                       target.builderConcurrentBuilds, building.getOrDefault(target.id, 0)))
@@ -649,6 +649,17 @@ public class TargetAllocation {
   }
 
   /**
+   * What {@code target}'s builder is charged to its other leases' memory (qits-2503, qits-3957):
+   * its reported cap less the release memory it offers. The runner runs the builder under that
+   * release memory ({@code Ack.builderMemory}): it is one budget, already held back from the
+   * capacity ({@link #capacityOf}) and charged by the MB to each image build, so charging it again
+   * would count it twice. A builder beyond it — a target that offers none — is charged as before.
+   */
+  static long builderChargeOf(Target target) {
+    return Math.max(0L, Memory.builderOf(target.builderMemoryBytes) - target.releaseMemoryBytes());
+  }
+
+  /**
    * {@code target}'s capacity before its release memory is held back (qits-3371): what the release
    * memory an operator sets may not exceed. Null when it reported no memory.
    */
@@ -782,7 +793,7 @@ public class TargetAllocation {
           row.id,
           SlotAllocator.releaseConcurrency(
               row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
-              row.builderConcurrentBuilds,
+              SlotAllocator.ReleasePool.builderMb(row.builderMemoryBytes),
               config.release().imageBuildMemory()));
     }
     return SlotAllocator.volumeTarget(
@@ -992,7 +1003,7 @@ public class TargetAllocation {
     }
     return SlotAllocator.slotsByMemory(
         capacity,
-        Memory.builderOf(target.builderMemoryBytes),
+        builderChargeOf(target),
         target.reservations(),
         target.maximums(),
         pricesInTransaction(target.id));

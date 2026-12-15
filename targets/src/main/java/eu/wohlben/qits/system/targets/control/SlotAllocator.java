@@ -58,9 +58,12 @@ import java.util.UUID;
  *
  * <p><b>The builder is charged on a target that takes CI</b> (qits-2503). An image build a CI lease
  * sends to the target's shared buildkitd runs in the builder's cgroup, outside the lease's own
- * {@code limits.memory}, and the runner caps that builder at {@code BUILDER_CONCURRENT_BUILDS × 8
- * GiB} and reports the cap as {@code builder_memory_bytes} ({@code B}, 0 when unreported — an older
- * runner). It is charged once per target, and only when the target takes CI: {@code r[CI] > 0}, or
+ * {@code limits.memory}, and the runner caps that builder and reports the cap as {@code
+ * builder_memory_bytes} ({@code B}, 0 when unreported — an older runner). Since qits-3957 the cap
+ * is the target's release memory {@code P}, which qits-system names in the {@code Ack} ({@code
+ * builderMemory}): one budget, already held back from {@code C} and charged by the MB to each image
+ * build, so only {@code max(0, B − P)} is charged here ({@code TargetAllocation.builderChargeOf});
+ * on a target that offers none, {@code B} is the runner's own {@code 8 GiB} builder. It is charged once per target, and only when the target takes CI: {@code r[CI] > 0}, or
  * {@code n[CI] > 0}, or the candidate is a CI lease. A workspace-, desk- or agent-only target never starts
  * the builder and is not charged it.
  *
@@ -233,11 +236,14 @@ public final class SlotAllocator {
      * from an older runner, is unknown) and {@code building} the MB its IMAGE_BUILD leases take.
      */
     public ReleasePool withBuilder(Long builderBytes, int building) {
-      int mb =
-          builderBytes == null || builderBytes <= 0
-              ? 0
-              : (int) Math.min(Integer.MAX_VALUE, builderBytes / (1024L * 1024L));
-      return new ReleasePool(total, used, mb, building, reserved);
+      return new ReleasePool(total, used, builderMb(builderBytes), building, reserved);
+    }
+
+    /** {@code builder_memory_bytes} as the row holds it, in MB; null (an older runner) is 0. */
+    public static int builderMb(Long builderBytes) {
+      return builderBytes == null || builderBytes <= 0
+          ? 0
+          : (int) Math.min(Integer.MAX_VALUE, builderBytes / (1024L * 1024L));
     }
 
     /** Whether the builder is known, and so holds IMAGE_BUILD leases. */
@@ -1137,16 +1143,19 @@ public final class SlotAllocator {
   /**
    * How many release requests {@code target} runs at once (qits-3950), so how many it is given
    * ahead: its release memory in requests of {@code requestMb} (a request's build,
-   * {@code release.image-build-memory}), bounded by its builder's width when it reports one (every
-   * request's image builds go through that one builder). At least 1 while it offers any.
+   * {@code release.image-build-memory}), bounded by what its builder holds of them when it reports
+   * its memory, {@code builderMb} (every request's image builds go through that one builder; 0 is
+   * unknown). The same figure {@link ReleasePool#builderFits} admits builds by (qits-3957), not the
+   * CI gate's width, which counts 8 GiB builds. At least 1 while it offers any.
    */
-  public static int releaseConcurrency(int poolMb, Integer builderWidth, int requestMb) {
+  public static int releaseConcurrency(int poolMb, int builderMb, int requestMb) {
     if (poolMb <= 0) {
       return 0;
     }
     int byMemory = requestMb <= 0 ? Integer.MAX_VALUE : poolMb / requestMb;
-    int bound = builderWidth == null || builderWidth <= 0 ? byMemory : Math.min(byMemory, builderWidth);
-    return Math.max(1, bound);
+    int byBuilder =
+        builderMb <= 0 || requestMb <= 0 ? Integer.MAX_VALUE : builderMb / requestMb;
+    return Math.max(1, Math.min(byMemory, byBuilder));
   }
 
   /** The detail of a RELEASE lease when no available target offers release memory (qits-3371). */

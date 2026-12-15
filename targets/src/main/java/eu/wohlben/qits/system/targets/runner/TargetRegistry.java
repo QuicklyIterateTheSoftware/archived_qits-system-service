@@ -1197,7 +1197,29 @@ public class TargetRegistry implements TargetPresence {
             addresses.registryMirrors(),
             nodeMirror(row),
             nodeMirrorResets(row));
-    return new Ack(SystemRunnerProtocol.CAPABILITY_VERSION, slots, null, extension.extensions());
+    Map<String, Object> keys = extension.extensions();
+    Integer builder = builderMemory(row);
+    if (builder != null) {
+      keys.put(BUILDER_MEMORY, builder);
+    }
+    return new Ack(SystemRunnerProtocol.CAPABILITY_VERSION, slots, null, keys);
+  }
+
+  /**
+   * The {@code Ack}'s {@code builderMemory} key (qits-3957), {@code SystemRunnerProtocol.Field
+   * .BUILDER_MEMORY} in the runner's protocol from the release that reads it. Spelled here until
+   * this service's pin carries that constant; a runner before it ignores the key.
+   */
+  static final String BUILDER_MEMORY = "builderMemory";
+
+  /**
+   * The MB the target's builder may take (qits-3957): its release memory, which every image build
+   * is charged from — one budget, so the runner's builder runs under all of it and lets in as many
+   * builds as it holds. Null, the key left out, while the target offers none: the runner keeps its
+   * own builder.
+   */
+  static Integer builderMemory(Target row) {
+    return row.maxReleaseMemory == null || row.maxReleaseMemory <= 0 ? null : row.maxReleaseMemory;
   }
 
   /**

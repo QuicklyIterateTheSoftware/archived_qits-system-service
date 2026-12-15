@@ -104,8 +104,10 @@ priority order, CI first (qits-2515), never dropped whole: the term is `Σ_{u≠
 c[u]` with `A = C − [takes CI] × B` and, for `u` in CI, WORKSPACE, DESK, AGENT, `h[u] = min(r[u], ⌊A /
 c[u]⌋)` (`r[u]` when `c[u] = 0`), `A −= h[u] × c[u]` (`SlotAllocator.honouredReservations`); when they
 fit, `h = r`. `B` is the shared buildkitd's
-memory cap (qits-2503, `builder_memory_bytes`, the runner's `BUILDER_CONCURRENT_BUILDS × 8 GiB`; null
-from an older runner is 0): image builds run in the builder's cgroup, outside a CI lease's own limit,
+memory cap (qits-2503, `builder_memory_bytes`; null from an older runner is 0), less the release
+memory the target offers (qits-3957, `TargetAllocation.builderChargeOf`): the ack names that release
+memory as `builderMemory` and the runner runs its builder under all of it, so it is one budget held
+back once; a target that offers none keeps the runner's `BUILDER_CONCURRENT_BUILDS × 8 GiB`. Image builds run in the builder's cgroup, outside a CI lease's own limit,
 so it is charged once on a target that takes CI — `r[CI] > 0`, `n[CI] > 0`, or a CI candidate
 (`SlotAllocator.takesCi`, the same test `TargetHealth` counts `buildkit` by) — and never on a
 workspace-, desk- or agent-only target. It comes off `A` before any reservation is honoured: fixed overhead,
@@ -174,7 +176,11 @@ IMAGE_BUILD takes MB of the same pool and is also held by the target's builder (
 `ReleasePool.builderFits`): `G = 0 or G + u ≤ B_MB`, `G` the MB of its occupying IMAGE_BUILD leases
 (`TargetAllocation.imageBuildingInTransaction`), `B_MB` `builder_memory_bytes` in MB (null: not
 checked). Every image build runs in that one buildkitd's cgroup, so the pool alone granted six 4000 MB
-builds into an 8 GiB builder and the kernel killed them. A missing or 0 `releaseMemory` on IMAGE_BUILD
+builds into an 8 GiB builder and the kernel killed them. Since qits-3957 `B_MB` is the target's
+release memory (the ack's `builderMemory`, which the runner runs its builder under and reports back),
+so a 40000 MB workstation runs six 6000 MB builds at once, and `SlotAllocator.releaseConcurrency` is
+bounded by `B_MB` in requests too, never by the CI gate's width. A changed release memory re-acks the
+runner (`Targets.patch`, `slotsChanged`). A missing or 0 `releaseMemory` on IMAGE_BUILD
 is `release.image-build-memory` (4000), never a 400 and never a lease that reserves nothing.
 
 **A RELEASE step is run, read and judged through the runner** (qits-3408). Its work key, on the

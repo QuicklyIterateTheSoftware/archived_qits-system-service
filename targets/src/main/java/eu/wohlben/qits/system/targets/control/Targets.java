@@ -528,6 +528,10 @@ public class Targets {
                   }
                   boolean offeredBefore = target.releaseMemoryBytes() > 0;
                   if (release != null) {
+                    // qits-3957: the runner's builder follows it, so a new figure re-acks
+                    if (!java.util.Objects.equals(target.maxReleaseMemory, release.mb())) {
+                      moved[0] = true;
+                    }
                     target.maxReleaseMemory = release.mb();
                     requireReleaseMemoryFits(target, globalReserve);
                   }
@@ -537,7 +541,7 @@ public class Targets {
                       || reserve != null
                       || setting != null
                       || release != null) {
-                    moved[0] = recalculateInTransaction(target, globalReserve);
+                    moved[0] = recalculateInTransaction(target, globalReserve) || moved[0];
                   }
                   if (reservations != null || maximums != null || setting != null || release != null) {
                     requireReservationsWithinTotal(target);
@@ -1383,7 +1387,7 @@ public class Targets {
                     TargetAllocation.capacityOf(target, reserveBytes),
                     0,
                     TargetAllocation.lastChargesInTransaction(target.id),
-                    SlotAllocator.Memory.builderOf(target.builderMemoryBytes))));
+                    TargetAllocation.builderChargeOf(target))));
     if (refusal != null) {
       throw TargetRefusal.badRequest(TargetRefusal.SLOTS_EXCEED_MEMORY, refusal);
     }

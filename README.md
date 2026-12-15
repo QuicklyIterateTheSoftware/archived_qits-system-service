@@ -176,7 +176,8 @@ offer; its owner grows it for each command (`PUT /leases/{id}/memory`) and gives
 Asks on one target are granted oldest first; one larger than the whole offer is refused.
 An IMAGE_BUILD lease takes MB from the same offer, and its build runs in the target's one shared
 buildkitd, so it is also held by the builder (qits-3886): it fits only while the target's other
-occupying IMAGE_BUILD leases' MB plus its own stay within `builderMemoryBytes` in MB, or no image
+occupying IMAGE_BUILD leases' MB plus its own stay within `builderMemoryBytes` in MB — the target's
+release memory since qits-3957, so a 40000 MB target runs six 6000 MB builds at once — or no image
 build runs there (one larger than the builder runs alone); a runner that reports no builder holds
 nothing back. One that names no `releaseMemory`, or 0, takes `release.image-build-memory` (4000).
 Every RELEASE lease names a `workKey`, its release request's volume, which pins it to that volume's
@@ -247,8 +248,12 @@ while committed + 12 + 8 + 6 ≤ 32 — two of them, not three.
 
 The builder is charged on a target that takes CI (qits-2503). An image build a CI lease sends to the
 target's shared buildkitd runs in the builder's cgroup, outside the lease's own `limits.memory`; the
-runner starts that buildkitd under `--memory` = `BUILDER_CONCURRENT_BUILDS × 8 GiB` (8 GiB: the 6g
-heap of qits-projects-service's native build plus room around it). A raised cap reaches a builder that
+runner starts that buildkitd under `--memory` = the target's release memory, which the ack names as
+`builderMemory` (qits-3957), else `BUILDER_CONCURRENT_BUILDS × 8 GiB` (8 GiB: the 6g heap of
+qits-projects-service's native build plus room around it). Release memory is one budget, already held
+back from the capacity and charged by the MB to each image build, so only the part of the builder's
+cap beyond it is charged to the other leases (`TargetAllocation.builderChargeOf`); a changed release
+memory re-acks the runner, whose builder follows it. A raised cap reaches a builder that
 CI leases are still using in place (`docker update --memory`), not only at its next replacement, so
 the figure placement charges is the one the builder runs under. The runner reports the cap
 in its inventory as `builderMemoryBytes`, stored as `builder_memory_bytes` and shown in the target's
@@ -277,8 +282,8 @@ shows the reserve in effect, its own or the global.
 
 Image-building CI leases are capped at the builder's width plus one (qits-2568). qits-ci asks for a
 CI lease with `builds: true` when the run's pipeline has a `build: true` step, and the runner reports
-its build gate's width (`BUILDER_CONCURRENT_BUILDS`, the builds qits-ci-daemon's gate lets onto the
-buildkitd at once) as `builderConcurrentBuilds`, stored as `builder_concurrent_builds` and shown in
+its build gate's width (the builds qits-ci-daemon's gate lets onto the buildkitd at once: as many
+8 GiB builds as the builder's cap holds since qits-3957, at most `BUILDER_CONCURRENT_BUILDS` when set) as `builderConcurrentBuilds`, stored as `builder_concurrent_builds` and shown in
 the target's `memory`. A lease that builds is granted on a target only while fewer than width + 1 of
 its GRANTED, RUNNING and ENDING leases build: one past the width keeps the builder fed, and a lease
 beyond that would only wait at the gate holding its whole charge. A lease that builds nothing is

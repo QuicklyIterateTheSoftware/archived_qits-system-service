@@ -699,7 +699,7 @@ class ReleaseAllocatorTest {
     pools.put("two", 9000);
     pools.put("three", 13500);
     Map<String, Integer> runsAtOnce = new java.util.HashMap<>();
-    pools.forEach((name, mb) -> runsAtOnce.put(name, SlotAllocator.releaseConcurrency(mb, null, 4000)));
+    pools.forEach((name, mb) -> runsAtOnce.put(name, SlotAllocator.releaseConcurrency(mb, 0, 4000)));
     assertEquals(Map.of("one", 1, "two", 2, "three", 3), runsAtOnce);
     int[][] steps = {{3000, 1000}, {2000}, {4000}};
     Replayed outcome = replay(pools, runsAtOnce, 20, steps);
@@ -709,11 +709,82 @@ class ReleaseAllocatorTest {
 
   @Test
   void whatATargetRunsAtOnceIsItsMemoryInBuildsBoundByItsBuilder() {
-    assertEquals(6, SlotAllocator.releaseConcurrency(24000, null, 4000));
-    assertEquals(1, SlotAllocator.releaseConcurrency(24000, 1, 4000), "one build at a time: one");
-    assertEquals(3, SlotAllocator.releaseConcurrency(13000, 4, 4000));
-    assertEquals(1, SlotAllocator.releaseConcurrency(2000, null, 4000), "a small pool still runs one");
-    assertEquals(0, SlotAllocator.releaseConcurrency(0, 2, 4000), "no pool, nothing");
+    assertEquals(6, SlotAllocator.releaseConcurrency(24000, 0, 4000), "an unknown builder");
+    assertEquals(
+        2, SlotAllocator.releaseConcurrency(24000, 8192, 4000), "an 8 GiB builder holds two");
+    assertEquals(6, SlotAllocator.releaseConcurrency(24000, 24000, 4000), "qits-3957: the pool");
+    assertEquals(3, SlotAllocator.releaseConcurrency(13000, 13000, 4000));
+    assertEquals(1, SlotAllocator.releaseConcurrency(2000, 0, 4000), "a small pool still runs one");
+    assertEquals(0, SlotAllocator.releaseConcurrency(0, 8192, 4000), "no pool, nothing");
+  }
+
+  // --- the builder follows the release memory (qits-3957) -----------------------------------------
+
+  /** {@code pool} MB offered and a builder of as much, as the runner runs it since qits-3957. */
+  private static TargetSlots budget(int pool) {
+    return new TargetSlots(A, "workstation", 4, null, null, null, true, false, false)
+        .withRelease(new ReleasePool(pool, 0).withBuilder(pool * MB, 0));
+  }
+
+  private static int grantedOf(int pool, int count, int mb) {
+    List<Request> queue = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      queue.add(image(mb));
+    }
+    return (int) granted(SlotAllocator.allocate(List.of(budget(pool)), queue));
+  }
+
+  @Test
+  void aNodeWith40000MbOfReleaseMemoryRunsSixBuildsOf6000MbAtOnce() {
+    assertEquals(6, grantedOf(40000, 8, 6000));
+  }
+
+  @Test
+  void aLaptopSizedNodeRunsWhatFits() {
+    assertEquals(2, grantedOf(13000, 4, 6000));
+    assertEquals(1, grantedOf(6000, 4, 6000));
+  }
+
+  @Test
+  void aChangedReleaseMemoryChangesHowManyRunAtOnce() {
+    assertEquals(3, grantedOf(20000, 8, 6000));
+    assertEquals(6, grantedOf(40000, 8, 6000));
+    assertEquals(3, SlotAllocator.releaseConcurrency(20000, 20000, 6000));
+    assertEquals(6, SlotAllocator.releaseConcurrency(40000, 40000, 6000));
+  }
+
+  /**
+   * The runner's gate admits {@code max(1, ⌊B / 8 GiB⌋)} CI builds (its {@code
+   * BuildkitSettings.budget}); {@code builderFits} admits as many 8 GiB image builds into the same
+   * {@code B}. One figure, two doors, the same answer.
+   */
+  @Test
+  void builderFitsAndTheRunnersGateAgree() {
+    int perBuild = 8192;
+    for (int pool : new int[] {6000, 8192, 13000, 20000, 40000, 47000}) {
+      int gate = Math.max(1, pool / perBuild);
+      ReleasePool p = new ReleasePool(pool * 4, 0).withBuilder(pool * MB, 0);
+      int admitted = 0;
+      while (p.builderFits(perBuild) && admitted < 100) {
+        p = p.plus(perBuild, perBuild);
+        admitted++;
+      }
+      assertEquals(gate, admitted, pool + " MB");
+    }
+  }
+
+  @Test
+  void aBuilderInsideTheReleaseMemoryIsNotChargedToTheOtherLeasesAgain() {
+    Target row = new Target();
+    row.maxReleaseMemory = 40000;
+    row.builderMemoryBytes = 40000 * MB;
+    assertEquals(0L, TargetAllocation.builderChargeOf(row), "one budget, held back once");
+    row.builderMemoryBytes = 8 * GIB;
+    assertEquals(0L, TargetAllocation.builderChargeOf(row), "an older runner's builder fits in it");
+    row.maxReleaseMemory = null;
+    assertEquals(8 * GIB, TargetAllocation.builderChargeOf(row), "none offered: as before");
+    row.maxReleaseMemory = 6000;
+    assertEquals(8 * GIB - 6000 * MB, TargetAllocation.builderChargeOf(row), "only what is beyond");
   }
 
   @Test
