@@ -95,10 +95,27 @@ public final class FakeTargetRunner implements AutoCloseable {
     hello(SystemRunnerBinary.VERSION, slots, credentialVolume);
   }
 
+  /**
+   * A hello as {@code version}, reporting {@code releaseIsolation} (qits-3510) as the pinned runner
+   * does.
+   */
   public void hello(String version, int slots, String credentialVolume) {
+    hello(version, slots, credentialVolume, true);
+  }
+
+  /** A hello that reports {@code releaseIsolation} or, as a runner before qits-3510, does not. */
+  public void hello(String version, int slots, String credentialVolume, boolean releaseIsolation) {
     SystemRunnerCapabilities capabilities =
         new SystemRunnerCapabilities(
-            true, "amd64", "linux", slots, "ENGINE-1", "node-1", credentialVolume, true);
+            true,
+            "amd64",
+            "linux",
+            slots,
+            "ENGINE-1",
+            "node-1",
+            credentialVolume,
+            true,
+            releaseIsolation);
     send(
         new Hello(
             version,
@@ -308,6 +325,12 @@ public final class FakeTargetRunner implements AutoCloseable {
       got.add(next);
     }
     throw new AssertionError("never received a matching estate; got " + got);
+  }
+
+  /** Every frame of {@code type} arrived so far and not awaited yet, without waiting (qits-3510). */
+  public synchronized <T extends RunnerMessage> List<T> seen(Class<T> type) {
+    inbox.drainTo(seen);
+    return seen.stream().filter(type::isInstance).map(type::cast).toList();
   }
 
   /** Whether any frame of {@code type} has arrived so far, without waiting for one. */

@@ -95,7 +95,17 @@ public class LeaseController {
                       + " with rel- (qits-3408)")
           String workKey,
       @Schema(description = "Higher first; default 0") Integer priority,
-      @Schema(description = "LeaseSpec{image, env, user, limits}", required = true) JsonNode spec,
+      @Schema(
+              description =
+                  "LeaseSpec{image, env, user, limits, mountPolicy}. mountPolicy (qits-3510) is"
+                      + " GIT_READ_ONLY or absent, and only a RELEASE request's own lease takes it:"
+                      + " its git store, <workKey>/git, is mounted read-only at /workspace/git and"
+                      + " /work/<workKey>/git. Only a runner that reports releaseIsolation is sent"
+                      + " one; the lease waits QUEUED until its target's does. When the target its"
+                      + " work volume or pin names is known already and its runner does not, the"
+                      + " create answers 409 RELEASE_ISOLATION_UNSUPPORTED",
+              required = true)
+          JsonNode spec,
       @Schema(description = "Consider this target only") UUID pinTargetId,
       @Schema(description = "{container, volume} of a retired runner's work to take over")
           Map<String, String> adopt,
@@ -169,8 +179,9 @@ public class LeaseController {
   @APIResponse(
       responseCode = "400",
       description =
-          "A malformed request, IMAGE_NOT_ALLOWED, or NOT_A_RELEASE_WORK_KEY: a RELEASE lease's"
-              + " work key does not start with rel-")
+          "A malformed request, IMAGE_NOT_ALLOWED, NOT_A_RELEASE_WORK_KEY: a RELEASE lease's"
+              + " work key does not start with rel-, or MOUNT_POLICY_NOT_ALLOWED: a mountPolicy on"
+              + " a lease that is not a RELEASE request's")
   @APIResponse(
       responseCode = "403",
       description =
@@ -270,10 +281,16 @@ public class LeaseController {
   @RolesAllowed(SYSTEM)
   @Operation(operationId = "replaceLeaseSpec", summary = "Roll a lease: the runner recreates its container")
   @APIResponse(responseCode = "200", description = "The lease with its new spec and specHash")
-  @APIResponse(responseCode = "400", description = "A malformed spec, or IMAGE_NOT_ALLOWED")
+  @APIResponse(
+      responseCode = "400",
+      description = "A malformed spec, IMAGE_NOT_ALLOWED, or MOUNT_POLICY_NOT_ALLOWED")
   @APIResponse(responseCode = "403", description = "NOT_YOUR_LEASE")
   @APIResponse(responseCode = "404", description = "No such lease")
-  @APIResponse(responseCode = "409", description = "LEASE_ENDING: it is ending or ended")
+  @APIResponse(
+      responseCode = "409",
+      description =
+          "LEASE_ENDING: it is ending or ended; LEASE_IS_PREPARER; RELEASE_ISOLATION_UNSUPPORTED:"
+              + " a mountPolicy on a lease whose target's runner does not report releaseIsolation")
   public TargetViews.LeaseDto replaceSpec(@PathParam("id") String id, ReplaceSpecRequest request) {
     return TargetViews.view(
         leases.replaceSpec(leaseId(id), owners.application(identity), request == null ? null : request.spec()));

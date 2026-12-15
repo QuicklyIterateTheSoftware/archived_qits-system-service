@@ -2363,6 +2363,107 @@
       ]
     },
     {
+      "name": "a running release lease with a read-only git store",
+      "slug": "a-running-release-lease-with-a-read-only-git-store",
+      "params": {
+        "authorization": "Bearer qits_tok_contract-qits-release",
+        "leaseId": "00000000-0000-4000-8000-000000000002",
+        "ownerRef": "rr-1-build",
+        "targetId": "00000000-0000-4000-8000-000000000001",
+        "workKey": "rel-rr-1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createLease",
+          "method": "POST",
+          "path": "/system/api/leases",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "slotType": "RELEASE",
+            "ownerRef": "rr-1-test",
+            "workKey": "rel-rr-1",
+            "releaseMemory": 0,
+            "priority": 0,
+            "spec": {
+              "image": "registry.qits.wohlben.eu/qits/build-images/maven:2026.1",
+              "env": {
+                "QITS_TOKEN": "qits_tok_lease"
+              },
+              "user": "1000",
+              "mountPolicy": "GIT_READ_ONLY"
+            }
+          },
+          "status": 201,
+          "file": "a-running-release-lease-with-a-read-only-git-store/createLease.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.requestedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getLease",
+          "method": "GET",
+          "path": "/system/api/leases/{leaseId}",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-running-release-lease-with-a-read-only-git-store/getLease.json",
+          "frozen": {
+            "ids": [
+              "$.id",
+              "$.targetId"
+            ],
+            "instants": [
+              "$.requestedAt",
+              "$.grantedAt",
+              "$.startedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "startLeaseExec",
+          "method": "POST",
+          "path": "/system/api/leases/{leaseId}/execs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "script": "./gradlew build",
+            "env": {
+              "QITS_TOKEN": "qits_tok_step"
+            },
+            "secretFiles": true
+          },
+          "status": 201,
+          "file": "a-running-release-lease-with-a-read-only-git-store/startLeaseExec.json",
+          "frozen": {
+            "ids": [
+              "$.id",
+              "$.leaseId"
+            ],
+            "instants": [
+              "$.createdAt",
+              "$.startedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a running workspace lease",
       "slug": "a-running-workspace-lease",
       "params": {

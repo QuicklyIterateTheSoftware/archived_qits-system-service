@@ -17,7 +17,8 @@ import java.util.Map;
 /**
  * A lease's {@code spec}: checked, made canonical and hashed. Pure.
  *
- * <p>{@code LeaseSpec{image, env, user, limits}} is the owner's; mounts, network, capabilities,
+ * <p>{@code LeaseSpec{image, env, user, limits, mountPolicy}} is the owner's ({@code mountPolicy}
+ * a RELEASE request's only, qits-3510); mounts, network, capabilities,
  * init and restart are the slot type's policy, fixed in the runner, and never read from it. This
  * service checks the one thing it is responsible for — {@code image} starts with the type's
  * {@code qits.system.targets.slot-images.<type>} prefix, or 400 {@link
@@ -57,6 +58,15 @@ public final class LeaseSpecs {
    * @throws TargetRefusal 400 when it is not an object, has no image, or names one not allowed
    */
   public static ObjectNode require(JsonNode spec, SlotType type, Map<String, String> slotImages) {
+    return require(spec, type, slotImages, false);
+  }
+
+  /**
+   * {@link #require(JsonNode, SlotType, Map)} for a lease that is a target's release preparer when
+   * {@code preparer}, which takes no {@code mountPolicy} (qits-3510).
+   */
+  public static ObjectNode require(
+      JsonNode spec, SlotType type, Map<String, String> slotImages, boolean preparer) {
     if (spec == null || !spec.isObject()) {
       throw TargetRefusal.badRequest("A lease needs a spec, a JSON object with an image");
     }
@@ -74,6 +84,7 @@ public final class LeaseSpecs {
           "A " + type.name() + " slot runs only " + prefix + " images, not " + image.asText());
     }
     requireShape(spec);
+    spec = requireMountPolicy(spec, type, preparer);
     if (type == SlotType.IMAGE_BUILD) {
       JsonNode env = spec.get("env");
       if (env != null && env.isObject() && env.has("QITS_RELEASE_STEP")) {
@@ -127,6 +138,38 @@ public final class LeaseSpecs {
     if (limits != null && !limits.isNull() && !limits.isObject()) {
       throw TargetRefusal.badRequest("A lease's spec.limits is an object");
     }
+  }
+
+  /**
+   * {@code spec.mountPolicy} (qits-3510): absent or null is none, and the spec is kept without the
+   * member, so a spec that names none hashes as it always did. {@code GIT_READ_ONLY} is the one
+   * value, and only a RELEASE request's own lease takes it: 400 {@link
+   * TargetRefusal#MOUNT_POLICY_NOT_ALLOWED} on a preparer, which writes the git store, and on every
+   * other slot type; 400 for any other value. Answers the spec to keep.
+   */
+  static JsonNode requireMountPolicy(JsonNode spec, SlotType type, boolean preparer) {
+    JsonNode policy = spec.get(ReleaseIsolation.MOUNT_POLICY);
+    if (policy == null) {
+      return spec;
+    }
+    if (policy.isNull()) {
+      ObjectNode without = ((ObjectNode) spec).deepCopy();
+      without.remove(ReleaseIsolation.MOUNT_POLICY);
+      return without;
+    }
+    if (!policy.isTextual() || ReleaseIsolation.mountPolicy(spec) == null) {
+      throw TargetRefusal.badRequest(
+          "A lease's spec.mountPolicy is GIT_READ_ONLY or absent, not " + policy);
+    }
+    if (type != SlotType.RELEASE || preparer) {
+      throw TargetRefusal.badRequest(
+          TargetRefusal.MOUNT_POLICY_NOT_ALLOWED,
+          "Only a RELEASE request's own lease takes spec.mountPolicy, not "
+              + (preparer
+                  ? "a release preparer, which writes the git store"
+                  : "a " + type.name() + " lease"));
+    }
+    return spec;
   }
 
   /**

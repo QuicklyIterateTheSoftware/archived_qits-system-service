@@ -251,6 +251,34 @@ class GoldenMasterRecordingTest {
             200,
             "{\"memoryMb\":9000}",
             BEARER));
+    // qits-3510: a release request's lease with a read-only git store, read; a command in it whose
+    // secrets reach it as files; and another lease of the request asking for the same policy, on
+    // the target its work volume is held on, whose runner reports releaseIsolation.
+    String isolated = ProviderStates.A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE;
+    all.add(call(isolated, "getLease", "GET", LEASE, 200, null, BEARER));
+    all.add(
+        call(
+            isolated,
+            "startLeaseExec",
+            "POST",
+            LEASE + "/execs",
+            201,
+            "{\"script\":\"./gradlew build\",\"env\":{\"QITS_TOKEN\":\"qits_tok_step\"},"
+                + "\"secretFiles\":true}",
+            BEARER));
+    all.add(
+        call(
+            isolated,
+            "createLease",
+            "POST",
+            API + "/leases",
+            201,
+            "{\"slotType\":\"RELEASE\",\"ownerRef\":\"rr-1-test\",\"workKey\":\"rel-rr-1\","
+                + "\"releaseMemory\":0,\"priority\":0,\"spec\":{\"image\":\""
+                + ProviderStates.RELEASE_IMAGE
+                + "\",\"env\":{\"QITS_TOKEN\":\"qits_tok_lease\"},\"user\":\"1000\","
+                + "\"mountPolicy\":\"GIT_READ_ONLY\"}}",
+            BEARER));
     String preparer = ProviderStates.A_STANDING_RELEASE_PREPARER;
     all.add(
         call(

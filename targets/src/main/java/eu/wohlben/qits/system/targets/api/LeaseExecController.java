@@ -84,7 +84,15 @@ public class LeaseExecController {
                       + " answers that command (200), whatever it asks; one that never reached its"
                       + " runner (FAILED, no startedAt) gives the key up. Absent: always a new"
                       + " command")
-          String key) {}
+          String key,
+      @Schema(
+              description =
+                  "qits-3510: the variables the runner names secret (QITS_TOKEN and the like) reach"
+                      + " the command as files, never in its environment: each is written to"
+                      + " /dev/shm/qits-exec.<execId>/<KEY> (0400) and the command gets <KEY>_FILE"
+                      + " naming it. Only a runner that reports releaseIsolation is sent one."
+                      + " Absent or false: every variable in the environment")
+          Boolean secretFiles) {}
 
   @POST
   @Consumes(MediaType.APPLICATION_JSON)
@@ -113,7 +121,8 @@ public class LeaseExecController {
           "NOT_A_RELEASE_LEASE; LEASE_NOT_RUNNING; EXEC_LIMIT: 4 run already (a preparer:"
               + " release.preparer-concurrency); EXEC_BUSY: in a"
               + " preparer, one for the same request runs; EXEC_REFUSED: the runner refused it;"
-              + " TARGET_UNAVAILABLE: the runner is not connected")
+              + " TARGET_UNAVAILABLE: the runner is not connected; RELEASE_ISOLATION_UNSUPPORTED:"
+              + " secretFiles, and the lease's runner does not report releaseIsolation")
   @APIResponse(responseCode = "502", description = "DOCKER_FAILED: the runner could not start it")
   @APIResponse(
       responseCode = "504",
@@ -132,7 +141,8 @@ public class LeaseExecController {
                 request.env(),
                 request.workdir(),
                 request.workKey(),
-                request.key()));
+                request.key(),
+                Boolean.TRUE.equals(request.secretFiles())));
     return Response.status(started.existing() ? Response.Status.OK : Response.Status.CREATED)
         .entity(TargetViews.view(started.exec()))
         .build();

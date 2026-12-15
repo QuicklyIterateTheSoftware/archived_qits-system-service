@@ -262,6 +262,44 @@ public class Leases {
   }
 
   /**
+   * 409 {@link TargetRefusal#RELEASE_ISOLATION_UNSUPPORTED} when {@code spec} names a mount policy
+   * (qits-3510) and the target its lease runs on is known — {@code placedOn}, else its work
+   * volume's, else its pin — and that target's runner does not report {@code releaseIsolation}. A
+   * target not known yet is the allocation pass's to judge, which leaves the lease QUEUED until its
+   * target can honour it ({@link TargetAllocation}).
+   */
+  static void requireIsolationWhereKnown(
+      JsonNode spec, String ownerApp, String workKey, UUID pinTargetId, UUID placedOn) {
+    if (ReleaseIsolation.mountPolicy(spec) == null) {
+      return;
+    }
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              UUID targetId = placedOn;
+              if (targetId == null && workKey != null) {
+                var volume =
+                    eu.wohlben.qits.system.targets.entity.WorkVolume
+                        .<eu.wohlben.qits.system.targets.entity.WorkVolume>findById(
+                            new eu.wohlben.qits.system.targets.entity.WorkVolume.Key(
+                                ownerApp, workKey));
+                targetId = volume == null ? null : volume.targetId;
+              }
+              if (targetId == null) {
+                targetId = pinTargetId;
+              }
+              eu.wohlben.qits.system.targets.entity.Target target =
+                  targetId == null
+                      ? null
+                      : eu.wohlben.qits.system.targets.entity.Target
+                          .<eu.wohlben.qits.system.targets.entity.Target>findById(targetId);
+              if (target != null) {
+                ReleaseIsolation.require(target, "A lease with spec.mountPolicy");
+              }
+            });
+  }
+
+  /**
    * A listing's filter; null members filter nothing, except {@code state}: null is every state but
    * ENDED (qits-3035). An ENDED lease is listed only when the caller names that state. {@code
    * ownerApp} null is every owner.
@@ -304,6 +342,7 @@ public class Leases {
             LeaseSpecs.require(request.spec(), request.slotType(), config.slotImages()),
             request.slotType(),
             releaseMemory);
+    requireIsolationWhereKnown(spec, ownerApp, request.workKey(), request.pinTargetId(), null);
     Lease created;
     try {
       created =
@@ -709,6 +748,8 @@ public class Leases {
             LeaseSpecs.require(given, current.slotType, config.slotImages()),
             current.slotType,
             current.releaseMemory);
+    requireIsolationWhereKnown(
+        spec, ownerApp, current.workKey, current.pinTargetId, current.targetId);
     Lease rolled =
         QuarkusTransaction.requiringNew()
             .call(

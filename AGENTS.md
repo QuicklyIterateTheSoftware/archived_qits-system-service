@@ -150,7 +150,9 @@ its CPUs are not all busy and its requests fit its release memory, each at its v
 `release.image-build-memory` (`requestEstimate`). No fixed count: as steps learn to hold less, a target
 runs more. When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
-asks again later. Release runs go in order (qits-3950): a run is
+asks again later. A hold may name the target (`?targetId=`, qits-3964): the new volume goes there whatever
+its load, so qits-release can move a request that waits on a full node; a target not available or
+offering no release memory answers 409 `RELEASE_TARGET_UNAVAILABLE`. Release runs go in order (qits-3950): a run is
 one release request, the work of a `rel-` work key with a volume, and its order key is its priority
 (the highest of its live leases', the request's priority as qits-release sends it), then when its
 volume was held, then ask time. Every release-type ask of a run (its leases, growths and image
@@ -241,6 +243,21 @@ it ignores the field). The runner mounts `<projectId>/<name>.git/objects` of the
 the preparer sees the whole mirror at `/qits-node-git` (`QITS_NODE_GIT_MIRROR`). The release
 checkout writes that path into its own store's `objects/info/alternates`. `ReleaseLeasesTest`
 holds the door.
+
+**A RELEASE request's lease may see its git store read-only, and a command its secrets as files**
+(qits-3510). `spec.mountPolicy: GIT_READ_ONLY` is checked by `LeaseSpecs.requireMountPolicy`: a
+RELEASE request's own lease only (400 `MOUNT_POLICY_NOT_ALLOWED` on a preparer, which writes the
+store, and on any other type; 400 for another value). Absent or null is none and the member is
+dropped, so every spec without one keeps its hash; set, it is in the stored spec, the view and the
+hash, and `TargetFrames.spec` relays it as the protocol's `LeaseSpec.mountPolicy`. `secretFiles` on
+a start (`LeaseCommands.Start`) goes out as `Exec.secretFiles` and is not stored. Neither is ever
+sent to a runner without the `releaseIsolation` capability (`ReleaseIsolation.supported`, read off
+the target's recorded hello): a door that knows the target refuses 409
+`RELEASE_ISOLATION_UNSUPPORTED` (create and spec roll: placed target, else work volume's, else pin;
+an exec start: the lease's target), and an allocation pass leaves such a lease QUEUED with a detail
+(`TargetAllocation.heldForIsolation`) while its target's runner lacks it — or, unplaced, while any
+connected release target's does — since the runner pin brings every runner to a version that
+reports it. `ReleaseIsolationTest` holds them.
 
 **What the targets could still grant is the same rule, asked, not a second copy** (qits-2573).
 `GET /system/api/targets/capacity?slotType=<type>` (the read roles of `GET /targets` and `qits:desk`) answers

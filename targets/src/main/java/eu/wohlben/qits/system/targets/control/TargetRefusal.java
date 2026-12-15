@@ -103,6 +103,12 @@ public class TargetRefusal extends SystemException {
    */
   public static final String RELEASE_TARGETS_BUSY = "RELEASE_TARGETS_BUSY";
 
+  /**
+   * A work volume hold that names a target (qits-3964, 409) which is unknown, not available (not
+   * connected, quarantined), offers no release memory, or still holds the request's lost volume.
+   */
+  public static final String RELEASE_TARGET_UNAVAILABLE = "RELEASE_TARGET_UNAVAILABLE";
+
   /** A write a release preparer takes only from {@code /release-preparer} (qits-3601, 409). */
   public static final String LEASE_IS_PREPARER = "LEASE_IS_PREPARER";
 
@@ -123,6 +129,19 @@ public class TargetRefusal extends SystemException {
    * holds (the runner restarted), so it cannot be redacted.
    */
   public static final String EXEC_LOG_WITHHELD = "EXEC_LOG_WITHHELD";
+
+  /**
+   * A {@code spec.mountPolicy} where none is allowed (qits-3510, 400): only a RELEASE request's own
+   * lease takes one, never a preparer or another slot type.
+   */
+  public static final String MOUNT_POLICY_NOT_ALLOWED = "MOUNT_POLICY_NOT_ALLOWED";
+
+  /**
+   * A lease with a {@code spec.mountPolicy}, or a command with {@code secretFiles}, toward a target
+   * whose runner does not report {@code releaseIsolation} (qits-3510, 409): it would run the step
+   * with less isolation than asked, so it is never sent there.
+   */
+  public static final String RELEASE_ISOLATION_UNSUPPORTED = "RELEASE_ISOLATION_UNSUPPORTED";
   public static final String TARGET_NAME_TAKEN = "TARGET_NAME_TAKEN";
   public static final String ALREADY_REGISTERED = "ALREADY_REGISTERED";
   public static final String RUNNER_PLANE_UNCONFIGURED = "RUNNER_PLANE_UNCONFIGURED";

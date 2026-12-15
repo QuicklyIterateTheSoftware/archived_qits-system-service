@@ -6,12 +6,14 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import eu.wohlben.qits.id.Ids;
 import eu.wohlben.qits.system.targets.control.LeaseSpecs;
 import eu.wohlben.qits.system.targets.control.Leases;
+import eu.wohlben.qits.system.targets.control.ReleaseIsolation;
 import eu.wohlben.qits.system.targets.control.TargetEvents;
 import eu.wohlben.qits.system.targets.control.TargetRefusal;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseExec;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.SlotType;
+import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.systemrunner.protocol.DockerStatus;
 import eu.wohlben.qits.systemrunner.protocol.Exec;
 import eu.wohlben.qits.systemrunner.protocol.ExecExited;
@@ -100,7 +102,10 @@ public class LeaseCommands {
    * What a start asks: {@code argv} or {@code script} (one of them), the environment of this command
    * alone, where it runs (null: {@code /workspace}, a preparer's {@code /work/<work key>} or {@code
    * /tmp}), in a preparer the request it works for, and the caller's {@code key} for it (null:
-   * none), which makes a repeated start find the command the first one started.
+   * none), which makes a repeated start find the command the first one started. With {@code
+   * secretFiles} (qits-3510) the variables {@link SecretKeys} names secret reach the command as
+   * files, each named by {@code <KEY>_FILE}, never in its environment; only a runner that reports
+   * {@code releaseIsolation} is sent one.
    */
   public record Start(
       List<String> argv,
@@ -108,7 +113,19 @@ public class LeaseCommands {
       Map<String, String> env,
       String workdir,
       String workKey,
-      String key) {
+      String key,
+      boolean secretFiles) {
+
+    /** A start whose secrets, if any, go into the command's environment. */
+    public Start(
+        List<String> argv,
+        String script,
+        Map<String, String> env,
+        String workdir,
+        String workKey,
+        String key) {
+      this(argv, script, env, workdir, workKey, key, false);
+    }
 
     /** A start without a key. */
     public Start(
@@ -143,6 +160,12 @@ public class LeaseCommands {
     }
     String workKey = workKeyOf(lease, start.workKey());
     boolean secretEnv = env.keySet().stream().anyMatch(SecretKeys::isSecret);
+    if (start.secretFiles() && lease.targetId != null) {
+      // qits-3510: never to a runner that would put the secrets in the environment after all
+      ReleaseIsolation.require(
+          QuarkusTransaction.requiringNew().call(() -> Target.<Target>findById(lease.targetId)),
+          "A command with secretFiles");
+    }
     Started started =
         QuarkusTransaction.requiringNew()
             .call(
@@ -213,7 +236,9 @@ public class LeaseCommands {
             start.workdir(),
             null,
             workKey,
-            null);
+            null,
+            null,
+            start.secretFiles());
     TargetExec.Outcome outcome = exec.call(lease.targetId, frame);
     if (outcome instanceof TargetExec.Answered answered
         && answered.result().status() == DockerStatus.OK) {

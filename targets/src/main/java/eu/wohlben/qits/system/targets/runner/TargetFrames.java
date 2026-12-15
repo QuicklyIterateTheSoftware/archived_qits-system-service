@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import eu.wohlben.qits.runner.protocol.RunnerCodec;
 import eu.wohlben.qits.runner.protocol.RunnerMessage;
 import eu.wohlben.qits.system.targets.control.LeaseSpecs;
+import eu.wohlben.qits.system.targets.control.ReleaseIsolation;
 import eu.wohlben.qits.system.targets.control.TargetAllocation;
 import eu.wohlben.qits.systemrunner.protocol.Adopt;
 import eu.wohlben.qits.systemrunner.protocol.DesiredState;
@@ -243,8 +244,14 @@ public class TargetFrames {
               text(limits, "cpus"),
               limits.hasNonNull("oomScoreAdj") ? limits.get("oomScoreAdj").asInt() : null);
     }
+    // qits-3510: a RELEASE request's mount policy, checked at the door; absent is none, and the
+    // pass places such a lease only where the runner reports releaseIsolation
     return new LeaseSpec(
-        spec.get("image").asText(), env, user == null || user.isNull() ? null : user.asText(), bounds);
+        spec.get("image").asText(),
+        env,
+        user == null || user.isNull() ? null : user.asText(),
+        bounds,
+        ReleaseIsolation.mountPolicy(spec));
   }
 
   private static String text(JsonNode node, String field) {

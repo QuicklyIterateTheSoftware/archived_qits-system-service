@@ -142,7 +142,7 @@ public class TargetAllocation {
 
   /** One pass; answers its decisions, the number the tests read. */
   public synchronized List<Decision> pass() {
-    Outcome outcome = QuarkusTransaction.requiringNew().call(this::decideAndWrite);
+    Outcome outcome = QuarkusTransaction.requiringNew().call(this::decideIsolatedAndWrite);
     for (Lease lease : outcome.changed()) {
       events.leaseChanged(lease);
     }
@@ -155,14 +155,81 @@ public class TargetAllocation {
 
   record Outcome(List<Decision> decisions, List<Lease> changed, Set<UUID> granted) {}
 
-  private Outcome decideAndWrite() {
+  /** {@link #decideAndWrite}, and the leases it held for release isolation among the changed. */
+  private Outcome decideIsolatedAndWrite() {
+    List<Lease> held = new ArrayList<>();
+    Outcome outcome = decideAndWrite(held);
+    if (held.isEmpty()) {
+      return outcome;
+    }
+    List<Lease> changed = new ArrayList<>(outcome.changed());
+    changed.addAll(held);
+    return new Outcome(outcome.decisions(), changed, outcome.granted());
+  }
+
+  /**
+   * Whether a QUEUED {@code lease} waits for release isolation (qits-3510), its detail {@link
+   * ReleaseIsolation#WAITS_FOR_ISOLATION} (added to {@code held} when that changed it): it names a
+   * {@code spec.mountPolicy}, and the target it would run on — its work volume's, else its pin —
+   * has a runner that does not report {@code releaseIsolation}; or, placed by the allocator, some
+   * connected target that offers release memory has such a runner. Never sent to a runner that
+   * would ignore the policy: it waits until the runner is upgraded (the pin brings every runner to
+   * a version that reports it) rather than fail a step that will run minutes later. A volume being
+   * purged is the pass's own detail, not this.
+   */
+  boolean heldForIsolation(Lease lease, List<Lease> held) {
+    if (lease.slotType != SlotType.RELEASE
+        || ReleaseIsolation.mountPolicy(lease.spec) == null) {
+      return false;
+    }
+    UUID targetId = null;
+    if (lease.workKey != null) {
+      WorkVolume volume = WorkVolume.findById(new WorkVolume.Key(lease.ownerApp, lease.workKey));
+      if (volume != null && volume.purgeRequestedAt != null) {
+        return false;
+      }
+      targetId = volume == null ? null : volume.targetId;
+    }
+    if (targetId == null) {
+      targetId = lease.pinTargetId;
+    }
+    String waits = null;
+    if (targetId != null) {
+      Target target = Target.findById(targetId);
+      if (target != null && !ReleaseIsolation.supported(target)) {
+        waits = "target " + target.name + ": " + ReleaseIsolation.WAITS_FOR_ISOLATION;
+      }
+    } else {
+      for (Target target : Target.<Target>listAll()) {
+        if (target.maxReleaseMemory != null
+            && target.maxReleaseMemory > 0
+            && presence.connected(target.id)
+            && !ReleaseIsolation.supported(target)) {
+          waits = "target " + target.name + ": " + ReleaseIsolation.WAITS_FOR_ISOLATION;
+          break;
+        }
+      }
+    }
+    if (waits == null) {
+      return false;
+    }
+    if (setDetail(lease, waits)) {
+      held.add(lease);
+    }
+    return true;
+  }
+
+  private Outcome decideAndWrite(List<Lease> held) {
     // FOR UPDATE, in id order: an owner's end or an inventory of the same lease waits for this pass
     // (or this pass for it, and a lease it ended is then no longer QUEUED and skipped), so a grant
     // can never overwrite an ENDED, nor an ENDED be lost under a grant. See Leases.
     List<Lease> queue =
-        Lease.<Lease>find("state = ?1 order by id", LeaseState.QUEUED)
-            .withLock(LockModeType.PESSIMISTIC_WRITE)
-            .list();
+        new ArrayList<>(
+            Lease.<Lease>find("state = ?1 order by id", LeaseState.QUEUED)
+                .withLock(LockModeType.PESSIMISTIC_WRITE)
+                .list());
+    // qits-3510: a lease whose mount policy its target's runner cannot honour is not placed
+    queue.removeIf(lease -> heldForIsolation(lease, held));
     // qits-3601: a placed RELEASE lease's growth waits in the same queue, on its own target
     List<Lease> growing =
         Lease.<Lease>find(
@@ -887,6 +954,15 @@ public class TargetAllocation {
       }
     }
     return provisioned;
+  }
+
+  /**
+   * Whether {@code targetId} is available and offers release memory now (qits-3964): a hold may
+   * name it. Not bounded by what it already runs: the owner chose it.
+   */
+  boolean releaseTargetAvailableInTransaction(UUID targetId) {
+    Target row = Target.findById(targetId);
+    return row != null && SlotAllocator.volumeTarget(slotsInTransaction(List.of(row))) != null;
   }
 
   /** Whether any available target offers release memory now. */

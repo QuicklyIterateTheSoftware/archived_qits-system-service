@@ -127,4 +127,83 @@ class LeaseSpecsTest {
     var nullEnv = JSON.readTree("{\"image\":\"a:1\",\"env\":null}");
     assertEquals(nullEnv, LeaseSpecs.redacted(nullEnv));
   }
+
+  // --- qits-3510: a RELEASE request's mount policy ------------------------------------------------
+
+  private static final Map<String, String> RELEASE_IMAGES =
+      Map.of(
+          "release", "registry.qits.example.eu/qits/release",
+          "ci", "registry.qits.example.eu/qits/build-images/ci-slot");
+
+  private static String releaseSpec(String mountPolicy) {
+    return "{\"image\":\"registry.qits.example.eu/qits/release:1\",\"env\":{\"QITS_TOKEN\":\"t\"},"
+        + "\"user\":\"1000\""
+        + (mountPolicy == null ? "" : ",\"mountPolicy\":" + mountPolicy)
+        + "}";
+  }
+
+  @Test
+  void aReleaseRequestLeaseTakesAReadOnlyGitStoreAndKeepsItInItsSpecAndHash() throws Exception {
+    var spec =
+        LeaseSpecs.require(
+            JSON.readTree(releaseSpec("\"GIT_READ_ONLY\"")), SlotType.RELEASE, RELEASE_IMAGES);
+    assertEquals("GIT_READ_ONLY", spec.get("mountPolicy").asText());
+    assertEquals(
+        eu.wohlben.qits.systemrunner.protocol.MountPolicy.GIT_READ_ONLY,
+        ReleaseIsolation.mountPolicy(spec));
+    var without = LeaseSpecs.require(JSON.readTree(releaseSpec(null)), SlotType.RELEASE, RELEASE_IMAGES);
+    assertFalse(LeaseSpecs.hash(spec).equals(LeaseSpecs.hash(without)), "a policy is part of the hash");
+  }
+
+  /**
+   * A spec without a mount policy hashes exactly as it did before qits-3510 (the hash is pinned
+   * here), and an explicit null is no policy: the member is dropped, so its hash is the same.
+   */
+  @Test
+  void aSpecWithoutAMountPolicyHashesAsBeforeAndANullOneIsDropped() throws Exception {
+    String before = "7e9c85b509469a5d82285f2f1716a1165658e47143c8cd200bd866623e0586f9";
+    var absent = LeaseSpecs.require(JSON.readTree(releaseSpec(null)), SlotType.RELEASE, RELEASE_IMAGES);
+    var nulled =
+        LeaseSpecs.require(JSON.readTree(releaseSpec("null")), SlotType.RELEASE, RELEASE_IMAGES);
+    assertEquals(before, LeaseSpecs.hash(absent));
+    assertEquals(before, LeaseSpecs.hash(nulled));
+    assertFalse(nulled.has("mountPolicy"));
+    assertEquals(null, ReleaseIsolation.mountPolicy(absent));
+  }
+
+  @Test
+  void aMountPolicyIsRefusedOnAPreparerOnOtherTypesAndForAnUnknownValue() throws Exception {
+    var policy = JSON.readTree(releaseSpec("\"GIT_READ_ONLY\""));
+    TargetRefusal preparer =
+        assertThrows(
+            TargetRefusal.class,
+            () -> LeaseSpecs.require(policy, SlotType.RELEASE, RELEASE_IMAGES, true));
+    assertEquals(400, preparer.status());
+    assertEquals(TargetRefusal.MOUNT_POLICY_NOT_ALLOWED, preparer.code());
+    TargetRefusal ci =
+        assertThrows(
+            TargetRefusal.class,
+            () ->
+                LeaseSpecs.require(
+                    JSON.readTree(
+                        "{\"image\":\"registry.qits.example.eu/qits/build-images/ci-slot:1\","
+                            + "\"mountPolicy\":\"GIT_READ_ONLY\"}"),
+                    SlotType.CI,
+                    RELEASE_IMAGES));
+    assertEquals(TargetRefusal.MOUNT_POLICY_NOT_ALLOWED, ci.code());
+    TargetRefusal imageBuild =
+        assertThrows(
+            TargetRefusal.class,
+            () -> LeaseSpecs.require(policy, SlotType.IMAGE_BUILD, RELEASE_IMAGES));
+    assertEquals(TargetRefusal.MOUNT_POLICY_NOT_ALLOWED, imageBuild.code());
+    for (String bad : new String[] {"\"git_read_only\"", "\"RW\"", "true", "{}"}) {
+      TargetRefusal refused =
+          assertThrows(
+              TargetRefusal.class,
+              () ->
+                  LeaseSpecs.require(
+                      JSON.readTree(releaseSpec(bad)), SlotType.RELEASE, RELEASE_IMAGES));
+      assertEquals(400, refused.status(), bad);
+    }
+  }
 }
