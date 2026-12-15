@@ -693,6 +693,18 @@
           "site" : "TargetAllocation.capacity(SlotType)"
         },
         {
+          "type" : "eu.wohlben.qits.system.targets.runner.LeaseCommands$Start",
+          "kind" : "via",
+          "via" : "eu.wohlben.qits.system.targets.runner.LeaseCommands$Started",
+          "site" : "LeaseExecController.start(String, StartExecRequest)"
+        },
+        {
+          "type" : "eu.wohlben.qits.system.targets.runner.LeaseCommands$Started",
+          "kind" : "assembler",
+          "via" : null,
+          "site" : "LeaseCommands.start(UUID, String, Start)"
+        },
+        {
           "type" : "eu.wohlben.qits.system.targets.runner.TargetDocker$Outcome",
           "kind" : "mapper",
           "via" : null,
@@ -942,6 +954,14 @@
           "path" : "/leases/{id}/priority",
           "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$LeaseDto",
           "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "startLeaseExec",
+          "method" : "POST",
+          "path" : "/leases/{id}/execs",
+          "dto" : "eu.wohlben.qits.system.targets.runner.LeaseCommands$Start",
+          "kind" : "body",
           "cardinality" : "single"
         },
         {
