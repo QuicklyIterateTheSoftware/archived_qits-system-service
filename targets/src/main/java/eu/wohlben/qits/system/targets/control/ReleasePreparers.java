@@ -61,7 +61,9 @@ public class ReleasePreparers {
    *     another application owns the preparers
    */
   public View put(String ownerApp, JsonNode spec) {
-    ObjectNode limited = limited(LeaseSpecs.require(spec, SlotType.RELEASE, config.slotImages()));
+    // qits-3510: the preparer writes the git store, so it takes no mountPolicy
+    ObjectNode limited =
+        limited(LeaseSpecs.require(spec, SlotType.RELEASE, config.slotImages(), true));
     QuarkusTransaction.requiringNew()
         .run(
             () -> {

@@ -175,7 +175,12 @@ components:
           description: Higher first; default 0
         spec:
           $ref: "#/components/schemas/JsonNode"
-          description: "LeaseSpec{image, env, user, limits}"
+          description: "LeaseSpec{image, env, user, limits, mountPolicy}. mountPolicy\
+            \ (qits-3510) is GIT_READ_ONLY or absent, and only a RELEASE request's\
+            \ own lease takes it: its git store, <workKey>/git, is mounted read-only\
+            \ at /workspace/git and /work/<workKey>/git. Only a runner that reports\
+            \ releaseIsolation is sent one; the lease waits QUEUED until its target's\
+            \ does"
           type: array
         pinTargetId:
           $ref: "#/components/schemas/UUID"
@@ -1156,6 +1161,13 @@ components:
             \ nothing and answers that command (200), whatever it asks; one that never\
             \ reached its runner (FAILED, no startedAt) gives the key up. Absent:\
             \ always a new command"
+        secretFiles:
+          type: boolean
+          description: "qits-3510: the variables the runner names secret (QITS_TOKEN\
+            \ and the like) reach the command as files, never in its environment:\
+            \ each is written to /dev/shm/qits-exec.<execId>/<KEY> (0400) and the\
+            \ command gets <KEY>_FILE naming it. Only a runner that reports releaseIsolation\
+            \ is sent one. Absent or false: every variable in the environment"
     StartTargetSignInRequest:
       type: object
       required:
@@ -1819,13 +1831,16 @@ paths:
               schema:
                 $ref: "#/components/schemas/Lease"
         "400":
-          description: "A malformed request, IMAGE_NOT_ALLOWED, or NOT_A_RELEASE_WORK_KEY:\
-            \ a RELEASE lease's work key does not start with rel-"
+          description: "A malformed request, IMAGE_NOT_ALLOWED, NOT_A_RELEASE_WORK_KEY:\
+            \ a RELEASE lease's work key does not start with rel-, or MOUNT_POLICY_NOT_ALLOWED:\
+            \ a mountPolicy on a lease that is not a RELEASE request's"
         "403":
           description: "NOT_A_TENANT, SLOT_TYPE_NOT_YOURS, or REPOSITORY_NOT_IN_PROJECT:\
             \ the repository is not of the lease's own project"
         "409":
-          description: "LEASE_EXISTS: a live lease for this ownerRef"
+          description: "LEASE_EXISTS: a live lease for this ownerRef; RELEASE_ISOLATION_UNSUPPORTED:\
+            \ a mountPolicy, and the target its work volume or pin names has a runner\
+            \ that does not report releaseIsolation"
         "401":
           description: Not Authorized
       tags:
@@ -1950,7 +1965,8 @@ paths:
           description: "NOT_A_RELEASE_LEASE; LEASE_NOT_RUNNING; EXEC_LIMIT: 4 run\
             \ already (a preparer: release.preparer-concurrency); EXEC_BUSY: in a\
             \ preparer, one for the same request runs; EXEC_REFUSED: the runner refused\
-            \ it; TARGET_UNAVAILABLE: the runner is not connected"
+            \ it; TARGET_UNAVAILABLE: the runner is not connected; RELEASE_ISOLATION_UNSUPPORTED:\
+            \ secretFiles, and the lease's runner does not report releaseIsolation"
         "502":
           description: "DOCKER_FAILED: the runner could not start it"
         "504":
@@ -2338,13 +2354,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/Lease"
         "400":
-          description: "A malformed spec, or IMAGE_NOT_ALLOWED"
+          description: "A malformed spec, IMAGE_NOT_ALLOWED, or MOUNT_POLICY_NOT_ALLOWED"
         "403":
           description: NOT_YOUR_LEASE
         "404":
           description: No such lease
         "409":
-          description: "LEASE_ENDING: it is ending or ended"
+          description: "LEASE_ENDING: it is ending or ended; LEASE_IS_PREPARER; RELEASE_ISOLATION_UNSUPPORTED:\
+            \ a mountPolicy on a lease whose target's runner does not report releaseIsolation"
         "401":
           description: Not Authorized
       tags:

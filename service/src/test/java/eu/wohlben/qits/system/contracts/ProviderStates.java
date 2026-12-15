@@ -381,6 +381,15 @@ public class ProviderStates {
   public static final String A_RUNNING_RELEASE_LEASE = "a running release lease";
 
   /**
+   * {@link #A_RUNNING_RELEASE_LEASE} with a read-only git store (qits-3510): its spec names {@code
+   * mountPolicy: GIT_READ_ONLY}, and target {@code lab}'s runner reports {@code releaseIsolation},
+   * so a command started with {@code secretFiles} and another lease of the request with a mount
+   * policy are relayed there. Params as {@link #tenantLease}'s.
+   */
+  public static final String A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE =
+      "a running release lease with a read-only git store";
+
+  /**
    * Target {@code lab}, its runner connected, offering 8000 MB of release memory, and no work
    * volume yet (qits-3371): the state a release request's volume is first held in. Params {@code
    * authorization} (qits-release's bearer), {@code targetId} and {@code workKey} ({@code rel-rr-1}).
@@ -760,6 +769,9 @@ public class ProviderStates {
           runner.answeringExec(ProviderStates::execAnswer);
           return setup;
         });
+    states.put(
+        A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE,
+        this::aRunningReleaseLeaseWithAReadOnlyGitStore);
     states.put(A_TARGET_OFFERING_RELEASE_MEMORY, () -> aTargetOfferingReleaseMemory(false));
     states.put(A_HELD_RELEASE_WORK_VOLUME, () -> aTargetOfferingReleaseMemory(true));
     states.put(AN_EXITED_RELEASE_LEASE, this::anExitedReleaseLease);
@@ -1385,6 +1397,24 @@ public class ProviderStates {
             });
     connectRunner(6);
     runner.answering(ProviderStates::dockerAnswer);
+    return setup;
+  }
+
+  /** {@link #A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE}. */
+  private Setup aRunningReleaseLeaseWithAReadOnlyGitStore() {
+    Setup setup = tenantLease(RELEASES, LeaseState.RUNNING);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              Lease lease = Lease.findById(UUID.fromString(LEASE_ID));
+              lease.spec =
+                  "{\"env\":{\"QITS_TOKEN\":\"qits_tok_lease\"},\"image\":\""
+                      + RELEASES.image()
+                      + "\",\"limits\":{\"memory\":\""
+                      + RELEASE_LEASE_MB
+                      + "m\"},\"mountPolicy\":\"GIT_READ_ONLY\",\"user\":\"1000\"}";
+            });
+    runner.answeringExec(ProviderStates::execAnswer);
     return setup;
   }
 

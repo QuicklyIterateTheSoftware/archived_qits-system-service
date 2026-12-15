@@ -436,6 +436,11 @@ class ConsumerPactVerificationTest {
     return states.params(ProviderStates.A_RUNNING_RELEASE_LEASE);
   }
 
+  @State(ProviderStates.A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE)
+  Map<String, String> aRunningReleaseLeaseWithAReadOnlyGitStore() {
+    return states.params(ProviderStates.A_RUNNING_RELEASE_LEASE_WITH_A_READ_ONLY_GIT_STORE);
+  }
+
   @State(ProviderStates.A_TARGET_OFFERING_RELEASE_MEMORY)
   Map<String, String> aTargetOfferingReleaseMemory() {
     return states.params(ProviderStates.A_TARGET_OFFERING_RELEASE_MEMORY);

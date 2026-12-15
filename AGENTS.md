@@ -180,6 +180,21 @@ the preparer sees the whole mirror at `/qits-node-git` (`QITS_NODE_GIT_MIRROR`).
 checkout writes that path into its own store's `objects/info/alternates`. `ReleaseLeasesTest`
 holds the door.
 
+**A RELEASE request's lease may see its git store read-only, and a command its secrets as files**
+(qits-3510). `spec.mountPolicy: GIT_READ_ONLY` is checked by `LeaseSpecs.requireMountPolicy`: a
+RELEASE request's own lease only (400 `MOUNT_POLICY_NOT_ALLOWED` on a preparer, which writes the
+store, and on any other type; 400 for another value). Absent or null is none and the member is
+dropped, so every spec without one keeps its hash; set, it is in the stored spec, the view and the
+hash, and `TargetFrames.spec` relays it as the protocol's `LeaseSpec.mountPolicy`. `secretFiles` on
+a start (`LeaseCommands.Start`) goes out as `Exec.secretFiles` and is not stored. Neither is ever
+sent to a runner without the `releaseIsolation` capability (`ReleaseIsolation.supported`, read off
+the target's recorded hello): a door that knows the target refuses 409
+`RELEASE_ISOLATION_UNSUPPORTED` (create and spec roll: placed target, else work volume's, else pin;
+an exec start: the lease's target), and an allocation pass leaves such a lease QUEUED with a detail
+(`TargetAllocation.heldForIsolation`) while its target's runner lacks it — or, unplaced, while any
+connected release target's does — since the runner pin brings every runner to a version that
+reports it. `ReleaseIsolationTest` holds them.
+
 **What the targets could still grant is the same rule, asked, not a second copy** (qits-2573).
 `GET /system/api/targets/capacity?slotType=<type>` (the read roles of `GET /targets` and `qits:desk`) answers
 `{slotType, held, queued, grantable, targets[{id, name, held, grantable, detail}]}`:

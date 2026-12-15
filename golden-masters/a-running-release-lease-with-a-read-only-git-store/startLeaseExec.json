@@ -1,0 +1,24 @@
+{
+  "id": "00000000-0000-4000-8000-000000000003",
+  "leaseId": "00000000-0000-4000-8000-000000000002",
+  "workKey": "rel-rr-1",
+  "argv": [
+    "/bin/sh",
+    "-c",
+    "if command -v bash >/dev/null 2>&1; then exec bash -c \"$1\"; fi; exec sh -c \"$1\"",
+    "qits-step",
+    "./gradlew build"
+  ],
+  "envKeys": [
+    "QITS_TOKEN"
+  ],
+  "workdir": null,
+  "key": null,
+  "state": "RUNNING",
+  "exitCode": null,
+  "oomKilled": null,
+  "detail": null,
+  "createdAt": "2026-01-01T00:00:00Z",
+  "startedAt": "2026-01-01T00:00:00Z",
+  "endedAt": null
+}

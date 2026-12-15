@@ -104,6 +104,19 @@ public class TargetRefusal extends SystemException {
    * holds (the runner restarted), so it cannot be redacted.
    */
   public static final String EXEC_LOG_WITHHELD = "EXEC_LOG_WITHHELD";
+
+  /**
+   * A {@code spec.mountPolicy} where none is allowed (qits-3510, 400): only a RELEASE request's own
+   * lease takes one, never a preparer or another slot type.
+   */
+  public static final String MOUNT_POLICY_NOT_ALLOWED = "MOUNT_POLICY_NOT_ALLOWED";
+
+  /**
+   * A lease with a {@code spec.mountPolicy}, or a command with {@code secretFiles}, toward a target
+   * whose runner does not report {@code releaseIsolation} (qits-3510, 409): it would run the step
+   * with less isolation than asked, so it is never sent there.
+   */
+  public static final String RELEASE_ISOLATION_UNSUPPORTED = "RELEASE_ISOLATION_UNSUPPORTED";
   public static final String TARGET_NAME_TAKEN = "TARGET_NAME_TAKEN";
   public static final String ALREADY_REGISTERED = "ALREADY_REGISTERED";
   public static final String RUNNER_PLANE_UNCONFIGURED = "RUNNER_PLANE_UNCONFIGURED";
