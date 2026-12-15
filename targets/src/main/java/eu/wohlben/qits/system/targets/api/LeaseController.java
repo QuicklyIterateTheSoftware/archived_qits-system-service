@@ -148,6 +148,11 @@ public class LeaseController {
   @Schema(name = "ReplaceLeaseSpecRequest")
   public record ReplaceSpecRequest(@Schema(required = true) JsonNode spec) {}
 
+  @Schema(name = "SetLeasePriorityRequest")
+  public record SetPriorityRequest(
+      @Schema(description = "The lease's priority from now on, higher first", required = true)
+          Integer priority) {}
+
   @Schema(name = "ResizeLeaseMemoryRequest")
   public record ResizeMemoryRequest(
       @Schema(description = "The MB of release memory the lease takes from now on, 0 or more", required = true)
@@ -171,12 +176,7 @@ public class LeaseController {
       description =
           "NOT_A_TENANT, SLOT_TYPE_NOT_YOURS, or REPOSITORY_NOT_IN_PROJECT: the repository is not"
               + " of the lease's own project")
-  @APIResponse(
-      responseCode = "409",
-      description =
-          "LEASE_EXISTS: a live lease for this ownerRef. For a lease of a release type at another"
-              + " priority, every live lease of its release request moves to the priority asked"
-              + " (qits-3950)")
+  @APIResponse(responseCode = "409", description = "LEASE_EXISTS: a live lease for this ownerRef")
   public Response create(CreateLeaseRequest request) {
     if (request == null) {
       throw TargetRefusal.badRequest("A lease needs a slotType, an ownerRef and a spec");
@@ -307,6 +307,31 @@ public class LeaseController {
     return TargetViews.view(
         leases.resize(
             leaseId(id), owners.application(identity), request == null ? null : request.memoryMb()));
+  }
+
+  @PUT
+  @Path("/{id}/priority")
+  @Consumes(MediaType.APPLICATION_JSON)
+  @RolesAllowed(SYSTEM)
+  @Operation(
+      operationId = "setLeasePriority",
+      summary =
+          "Re-rank a live release lease, and with it every live lease of its release request"
+              + " (its rel- work key), as the request's priority changes (qits-3950). Queued work"
+              + " and waiting growths move at once; nothing that runs is stopped, and no lease is"
+              + " made")
+  @APIResponse(
+      responseCode = "200",
+      description = "The lease, at its new priority",
+      content = @Content(schema = @Schema(implementation = TargetViews.LeaseDto.class)))
+  @APIResponse(responseCode = "400", description = "priority is missing")
+  @APIResponse(responseCode = "403", description = "NOT_YOUR_LEASE")
+  @APIResponse(responseCode = "404", description = "No such lease, or it is past running: nothing to re-rank")
+  @APIResponse(responseCode = "409", description = "NOT_A_RELEASE_LEASE")
+  public TargetViews.LeaseDto setPriority(@PathParam("id") String id, SetPriorityRequest request) {
+    return TargetViews.view(
+        leases.reprioritize(
+            leaseId(id), owners.application(identity), request == null ? null : request.priority()));
   }
 
   @POST

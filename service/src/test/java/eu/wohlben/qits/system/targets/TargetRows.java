@@ -172,6 +172,10 @@ public final class TargetRows {
         .call(() -> TargetAudit.<TargetAudit>find("order by at, id").list());
   }
 
+  public static long leaseCount() {
+    return QuarkusTransaction.requiringNew().call(() -> Lease.count());
+  }
+
   public static Lease reload(UUID leaseId) {
     return QuarkusTransaction.requiringNew().call(() -> Lease.findById(leaseId));
   }

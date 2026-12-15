@@ -152,9 +152,10 @@ one release request, the work of a `rel-` work key with a volume, and its order 
 (the highest of its live leases', the request's priority as qits-release sends it), then when its
 volume was held, then ask time. Every release-type ask of a run (its leases, growths and image
 builds, on its target and, unpinned, across targets) goes by that key, so a run of a higher priority
-goes first, and of the same priority the one that started first, whenever it asks. Asking again for
-a live owner ref at another priority (still 409 `LEASE_EXISTS`) moves every live lease of its run
-to that priority: the owner re-ranks a request's work as its priority changes. A run that runs (a live lease)
+goes first, and of the same priority the one that started first, whenever it asks. `PUT
+/leases/{id}/priority` (owner only) moves every live lease of that lease's run to the priority
+given: the owner re-ranks a request's work as its priority changes. It never makes a lease, and a
+lease past running answers 404. A run that runs (a live lease)
 keeps on its volume's target `max(peak, release.image-build-memory)` less what it holds there
 (`WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run after it in that order may take
 that, so it keeps its turn between its steps. A run of a higher priority does not see what a lower
