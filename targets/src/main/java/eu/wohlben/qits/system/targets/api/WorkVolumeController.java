@@ -68,7 +68,8 @@ public class WorkVolumeController {
           "Hold the caller's work volume with no lease (qits-3371): a RELEASE tenant's volume for a"
               + " release request, kept until the caller purges it. Placed on the available target"
               + " with the most free release memory; every lease of that work is pinned there. An"
-              + " existing volume is answered as it is")
+              + " existing volume is answered as it is. With targetId (qits-3964) a new volume goes on"
+              + " that target, whatever its load: the owner moves its work to a target with room")
   @APIResponse(
       responseCode = "201",
       description = "Held; the target's runner makes it with its next estate",
@@ -80,7 +81,8 @@ public class WorkVolumeController {
   @APIResponse(
       responseCode = "400",
       description =
-          "A malformed work key, or NOT_A_RELEASE_WORK_KEY: it does not start with rel- (qits-3408)")
+          "A malformed work key, or NOT_A_RELEASE_WORK_KEY: it does not start with rel- (qits-3408);"
+              + " a targetId that is not a UUID")
   @APIResponse(responseCode = "403", description = "NOT_A_TENANT, or SLOT_TYPE_NOT_YOURS: not a RELEASE tenant")
   @APIResponse(
       responseCode = "409",
@@ -89,10 +91,27 @@ public class WorkVolumeController {
               + " offline target (qits-3962), so purge it and hold it again; NO_RELEASE_TARGET: no"
               + " available target"
               + " offers release memory; RELEASE_TARGETS_BUSY: every release target holds as many"
-              + " requests as it runs at once, so ask again later")
-  public Response hold(@PathParam("workKey") String workKey) {
+              + " requests as it runs at once, so ask again later; RELEASE_TARGET_UNAVAILABLE: the"
+              + " target named is unknown, not available, offers no release memory or still holds"
+              + " the request's lost volume (qits-3964)")
+  public Response hold(
+      @PathParam("workKey") String workKey,
+      @Parameter(
+              description =
+                  "The target a new volume goes on (its UUID, qits-3964); none places it on the"
+                      + " least loaded one")
+          @QueryParam("targetId")
+          String targetId) {
     String owner = owners.requireTenantOf(identity, SlotType.RELEASE);
-    WorkVolumes.Commissioned held = volumes.commission(owner, workKey);
+    UUID target = null;
+    if (targetId != null && !targetId.isBlank()) {
+      try {
+        target = UUID.fromString(targetId.strip());
+      } catch (IllegalArgumentException notAUuid) {
+        throw TargetRefusal.badRequest("targetId is a UUID");
+      }
+    }
+    WorkVolumes.Commissioned held = volumes.commission(owner, workKey, target);
     return Response.status(held.created() ? Response.Status.CREATED : Response.Status.OK)
         .entity(view(held.volume()))
         .build();

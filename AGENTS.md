@@ -150,7 +150,9 @@ its CPUs are not all busy and its requests fit its release memory, each at its v
 `release.image-build-memory` (`requestEstimate`). No fixed count: as steps learn to hold less, a target
 runs more. When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
-asks again later. Release runs go in order (qits-3950): a run is
+asks again later. A hold may name the target (`?targetId=`, qits-3964): the new volume goes there whatever
+its load, so qits-release can move a request that waits on a full node; a target not available or
+offering no release memory answers 409 `RELEASE_TARGET_UNAVAILABLE`. Release runs go in order (qits-3950): a run is
 one release request, the work of a `rel-` work key with a volume, and its order key is its priority
 (the highest of its live leases', the request's priority as qits-release sends it), then when its
 volume was held, then ask time. Every release-type ask of a run (its leases, growths and image

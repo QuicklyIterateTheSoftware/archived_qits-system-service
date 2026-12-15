@@ -889,6 +889,15 @@ public class TargetAllocation {
     return provisioned;
   }
 
+  /**
+   * Whether {@code targetId} is available and offers release memory now (qits-3964): a hold may
+   * name it. Not bounded by what it already runs: the owner chose it.
+   */
+  boolean releaseTargetAvailableInTransaction(UUID targetId) {
+    Target row = Target.findById(targetId);
+    return row != null && SlotAllocator.volumeTarget(slotsInTransaction(List.of(row))) != null;
+  }
+
   /** Whether any available target offers release memory now. */
   boolean anyReleaseTargetInTransaction() {
     return SlotAllocator.volumeTarget(slotsInTransaction(Target.<Target>listAll())) != null;

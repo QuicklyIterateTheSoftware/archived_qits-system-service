@@ -86,6 +86,18 @@ public class WorkVolumes {
    *     every one holds as many requests as it runs at once (qits-3950)
    */
   public Commissioned commission(String ownerApp, String workKey) {
+    return commission(ownerApp, workKey, null);
+  }
+
+  /**
+   * {@link #commission(String, String)} on {@code target} when not null (qits-3964): a new volume
+   * goes there and nowhere else, whatever its load, so the owner can move its work to a target with
+   * room. An existing volume is answered as it is, wherever it is.
+   *
+   * @throws TargetRefusal 409 {@link TargetRefusal#RELEASE_TARGET_UNAVAILABLE} when {@code target}
+   *     is unknown, not available, offers no release memory or still holds the key's lost volume
+   */
+  public Commissioned commission(String ownerApp, String workKey, UUID target) {
     if (workKey == null || !Leases.WORK_KEY.matcher(workKey).matches()) {
       throw TargetRefusal.badRequest(
           "A work key is a letter or digit, then up to 127 letters, digits, '.', '_' or '-'");
@@ -93,9 +105,11 @@ public class WorkVolumes {
     Leases.requireReleaseWorkKey(workKey);
     Commissioned commissioned;
     try {
-      commissioned = QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey));
+      commissioned =
+          QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey, target));
     } catch (jakarta.persistence.PersistenceException raced) {
-      commissioned = QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey));
+      commissioned =
+          QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey, target));
     }
     WorkVolume volume = commissioned.volume();
     if (commissioned.created()) {
@@ -107,7 +121,7 @@ public class WorkVolumes {
     return commissioned;
   }
 
-  private Commissioned held(String ownerApp, String workKey) {
+  private Commissioned held(String ownerApp, String workKey, UUID named) {
     WorkVolume existing = WorkVolume.findById(new WorkVolume.Key(ownerApp, workKey));
     if (existing != null) {
       if (existing.lost()) {
@@ -135,6 +149,17 @@ public class WorkVolumes {
             .filter(v -> v.volumeName.equals(TargetAllocation.volumeName(workKey, v.targetId)))
             .map(v -> v.targetId)
             .collect(java.util.stream.Collectors.toSet());
+    if (named != null) {
+      if (stale.contains(named) || !allocation.releaseTargetAvailableInTransaction(named)) {
+        throw TargetRefusal.conflict(
+            TargetRefusal.RELEASE_TARGET_UNAVAILABLE,
+            "Target "
+                + named
+                + " is unknown, not available, offers no release memory or still holds this"
+                + " request's lost volume");
+      }
+      return new Commissioned(newVolume(ownerApp, workKey, named), true);
+    }
     UUID target = allocation.volumeTargetInTransaction(stale);
     if (target == null && !stale.isEmpty() && allocation.anyReleaseTargetInTransaction()) {
       throw TargetRefusal.conflict(
@@ -153,6 +178,10 @@ public class WorkVolumes {
       throw TargetRefusal.conflict(
           TargetRefusal.NO_RELEASE_TARGET, "No available target offers release memory");
     }
+    return new Commissioned(newVolume(ownerApp, workKey, target), true);
+  }
+
+  private static WorkVolume newVolume(String ownerApp, String workKey, UUID target) {
     WorkVolume volume = new WorkVolume();
     volume.ownerApp = ownerApp;
     volume.workKey = workKey;
@@ -160,7 +189,7 @@ public class WorkVolumes {
     volume.volumeName = TargetAllocation.volumeName(workKey, target);
     volume.createdAt = Instant.now();
     volume.persistAndFlush();
-    return new Commissioned(volume, true);
+    return volume;
   }
 
   /**

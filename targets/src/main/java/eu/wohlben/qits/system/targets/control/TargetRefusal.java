@@ -103,6 +103,12 @@ public class TargetRefusal extends SystemException {
    */
   public static final String RELEASE_TARGETS_BUSY = "RELEASE_TARGETS_BUSY";
 
+  /**
+   * A work volume hold that names a target (qits-3964, 409) which is unknown, not available (not
+   * connected, quarantined), offers no release memory, or still holds the request's lost volume.
+   */
+  public static final String RELEASE_TARGET_UNAVAILABLE = "RELEASE_TARGET_UNAVAILABLE";
+
   /** A write a release preparer takes only from {@code /release-preparer} (qits-3601, 409). */
   public static final String LEASE_IS_PREPARER = "LEASE_IS_PREPARER";
 
