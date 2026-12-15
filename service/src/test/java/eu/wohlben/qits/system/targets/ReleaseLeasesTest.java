@@ -51,6 +51,8 @@ class ReleaseLeasesTest {
 
   @Inject WorkVolumes workVolumes;
 
+  @Inject eu.wohlben.qits.system.targets.control.Targets targets;
+
   @Inject ContractBearers bearers;
 
   @TestHTTPResource("/")
@@ -399,6 +401,35 @@ class ReleaseLeasesTest {
                     "createdAt = ?1 where workKey = 'rel-rr-b'",
                     java.time.Instant.now().minus(java.time.Duration.ofMinutes(11))));
     hold("rel-rr-c").then().statusCode(201);
+  }
+
+  /**
+   * qits-3958: no fixed count of requests per target. Each request is sized by the most its steps
+   * held at once, and one that has run no step yet by the median of those that did; a target takes
+   * another while they fit its release memory and its CPUs are not all busy.
+   */
+  @Test
+  void requestsThatHoldLessLetATargetTakeMoreAndBusyCpusTakeNone() throws Exception {
+    UUID lab = connectedLab();
+    offer(lab, "8000").then().statusCode(200);
+    hold("rel-rr-a").then().statusCode(201);
+    hold("rel-rr-b").then().statusCode(201);
+    // Unknown, each counts as one 4000 MB build: the lab is full.
+    hold("rel-rr-c").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // Their steps learned to hold 1000 MB: 8000 MB runs eight such requests.
+    QuarkusTransaction.requiringNew()
+        .run(() -> WorkVolume.update("peakReleaseMemory = 1000 where workKey like 'rel-rr-%'"));
+    for (String key : List.of("rel-rr-c", "rel-rr-d", "rel-rr-e", "rel-rr-f", "rel-rr-g", "rel-rr-h")) {
+      hold(key).then().statusCode(201);
+    }
+    hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    service("dev-qits-release").delete(VOLUMES + "/rel-rr-a").then().statusCode(202);
+    // Every core busy: no request is taken, though one would fit.
+    assertTrue(targets.recordCpu(lab, 4, 4.0), "busy now");
+    hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    assertTrue(targets.recordCpu(lab, 4, 1.5), "free again");
+    assertFalse(targets.recordCpu(lab, 4, 1.0), "still free");
+    hold("rel-rr-i").then().statusCode(201);
   }
 
   /**

@@ -1104,6 +1104,27 @@ public class Targets {
     return recorded;
   }
 
+  /**
+   * Records a target's CPUs (qits-3958): {@code cores} online and the 1-minute {@code load}, null
+   * when its runner reports none. True when that moved whether its CPUs are busy, so a pass places
+   * what waited for them.
+   */
+  public boolean recordCpu(UUID id, Integer cores, Double load) {
+    return QuarkusTransaction.requiringNew()
+        .call(
+            () -> {
+              Target target = Target.findById(id, LockModeType.PESSIMISTIC_WRITE);
+              if (target == null
+                  || Objects.equals(target.cpuCount, cores) && Objects.equals(target.cpuLoad, load)) {
+                return false;
+              }
+              boolean before = SlotAllocator.Cpu.of(target.cpuCount, target.cpuLoad).busy();
+              target.cpuCount = cores;
+              target.cpuLoad = load;
+              return before != SlotAllocator.Cpu.of(cores, load).busy();
+            });
+  }
+
   /** Quarantines a target that is not; null when it already was or is gone. */
   public Target quarantine(UUID id, String reason) {
     Quarantine out = quarantineFor(id, reason);

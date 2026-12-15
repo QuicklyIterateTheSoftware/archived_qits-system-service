@@ -144,8 +144,11 @@ least loaded target with room: the largest share of its pool open once held, wai
 MB are off (`morePoolFree`), so a burst spreads over every release target by its budget
 (`aBurstOfTwentyRequestsSpreadsOverEveryReleaseTargetByItsBudget`). A target holds only as many provisioned
 requests (volumes a live lease mounts, or held under `release.provision-grace`, 10m, ago and never
-mounted; never purged ones) as it runs at once: its release memory in
-`release.image-build-memory` builds, bounded by its builder's width (`releaseConcurrency`). When
+mounted; never purged ones) as it runs at once (qits-3958, `SlotAllocator.takesAnotherRequest`): while
+its CPUs are not all busy and its requests fit its release memory, each at its volume's
+`peakReleaseMemory`, one with no step run yet (and the new one) at the median of those that did, else
+`release.image-build-memory` (`requestEstimate`). No fixed count: as steps learn to hold less, a target
+runs more. When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
 asks again later. Release runs go in order (qits-3950): a run is
 one release request, the work of a `rel-` work key with a volume, and its order key is its priority
@@ -156,8 +159,8 @@ goes first, and of the same priority the one that started first, whenever it ask
 /leases/{id}/priority` (owner only) moves every live lease of that lease's run to the priority
 given: the owner re-ranks a request's work as its priority changes. It never makes a lease, and a
 lease past running answers 404. A run that runs (a live lease)
-keeps on its volume's target `max(peak, release.image-build-memory)` less what it holds there
-(`WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run after it in that order may take
+keeps on its volume's target its peak less what it holds there, with no fixed floor (qits-3958;
+`WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run after it in that order may take
 that, so it keeps its turn between its steps. A run of a higher priority does not see what a lower
 one keeps; it takes what that one frees, and never stops a step that runs. A waiting unpinned ask holds back what it waits for on
 the target with the most open. The preparer's growths take the oldest run's key there and see no
@@ -172,6 +175,16 @@ and not held yet (`TargetAllocation.pendingReleaseInTransaction`: QUEUED release
 there, waiting growths, and the checkout limit for each release volume no live lease mounts), so a
 burst of requests spreads; the estate's `workVolumes` names every volume a target holds so the
 runner makes it. The capacity read answers MB for RELEASE.
+**The CPUs hold release work back, nothing else does** (qits-3958). The runner reports
+`node.cpuCount` and `node.cpuLoad1` (1-minute load); `TargetFrames.cpuOf` reads them from the frame
+itself, so a protocol jar older than the runner still sees them, and `Targets.recordCpu` writes
+`target.cpu_count`/`cpu_load` (V30) and asks for a pass when busy flips. A target is busy when its
+load is at least its cores (`SlotAllocator.Cpu`): then no release ask that adds pool memory is placed
+there (`releaseRefusal`, `chooseRelease`; an idle container still is), and it takes no new request.
+Placement takes the target with the largest idle share of its cores first (by tenths), then the pool
+share. Unknown CPUs (an older runner) never hold anything back. qits-release asks each step at what it
+learned it needs (its measured peak plus a margin, capped by its declared memory), so the pool is the
+memory really used.
 `ReleaseAllocatorTest` is the table; `ReleaseLeasesTest` the APIs and the volume's life.
 IMAGE_BUILD takes MB of the same pool and is also held by the target's builder (qits-3886,
 `ReleasePool.builderFits`): `G = 0 or G + u ≤ B_MB`, `G` the MB of its occupying IMAGE_BUILD leases
