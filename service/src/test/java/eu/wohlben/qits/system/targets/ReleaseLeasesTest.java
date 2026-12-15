@@ -401,6 +401,35 @@ class ReleaseLeasesTest {
     hold("rel-rr-c").then().statusCode(201);
   }
 
+  /**
+   * qits-3950: a request's priority changes. Its owner asks again for a lease it holds, at the new
+   * priority: the answer is still LEASE_EXISTS, and every live lease of the request moves to that
+   * priority, so its queued work and its growths are re-ranked at once. Another request's are not.
+   */
+  @Test
+  void askingAgainAtAnotherPriorityMovesTheWholeRequest() {
+    String container = created(release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0"));
+    String image = created(release("dev-qits-release", "rel-rr-7-img", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":100"));
+    String other = created(release("dev-qits-release", "rel-rr-8-c1", ",\"workKey\":\"rel-rr-8\",\"releaseMemory\":0"));
+    release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0,\"priority\":5")
+        .then()
+        .statusCode(409)
+        .body("code", equalTo("LEASE_EXISTS"));
+    for (String id : List.of(container, image)) {
+      assertEquals(5, TargetRows.reload(UUID.fromString(id)).priority, id);
+    }
+    assertEquals(0, TargetRows.reload(UUID.fromString(other)).priority);
+    // and back down
+    release("dev-qits-release", "rel-rr-7-img", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":100,\"priority\":0")
+        .then()
+        .statusCode(409);
+    assertEquals(0, TargetRows.reload(UUID.fromString(container)).priority);
+  }
+
+  private static String created(Response response) {
+    return response.then().statusCode(201).extract().path("id");
+  }
+
   @Test
   void aReleaseLeaseNamesItsMemoryAndItsVolumeAndNoOtherTypeDoes() {
     release("dev-qits-release", "rel-rr-3-build", ",\"workKey\":\"rel-rr-3\"")

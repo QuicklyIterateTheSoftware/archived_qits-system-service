@@ -978,4 +978,60 @@ class ReleaseAllocatorTest {
     assertFalse(next.get(1).granted(), next.toString());
     assertFalse(next.get(2).granted(), "run 3 passed run 2, which waits for B: " + next);
   }
+
+  /** A run's 6000 MB growth from its idle container, at {@code priority}. */
+  private static Request grow(UUID lease, String run, int started, int priority, int asked) {
+    return growth(lease, A, IDLE, 6000, T0.plusSeconds(100 + asked))
+        .forRun(run, T0.plusSeconds(started), priority);
+  }
+
+  @Test
+  void aBlockingRequestOpenedAfterThreeLowestOnesGoesNextAndTheRunningOneIsNotStopped() {
+    // qits-3950: 10000 MB, three LOWEST requests (priority 0) started at 1, 2 and 3; 1 runs a
+    // 6000 MB step. A BLOCKING one (5) started at 4. 2 asked for its 6000 MB step first.
+    UUID two = UUID.randomUUID();
+    UUID blocking = UUID.randomUUID();
+    List<Request> queue =
+        List.of(grow(two, "rr-2", 2, 0, 1), grow(blocking, "rr-4", 4, 5, 2));
+    List<SlotAllocator.RunKeep> whileOneRuns =
+        List.of(
+            new SlotAllocator.RunKeep(A, "rr-1", T0.plusSeconds(1), 0, 0),
+            new SlotAllocator.RunKeep(A, "rr-2", T0.plusSeconds(2), 3872, 0),
+            new SlotAllocator.RunKeep(A, "rr-3", T0.plusSeconds(3), 3872, 0),
+            new SlotAllocator.RunKeep(A, "rr-4", T0.plusSeconds(4), 3872, 5));
+    List<Decision> running =
+        SlotAllocator.allocate(
+            List.of(target(A, "alpha", 3, 10000, 6000 + 3 * IDLE)), queue, whileOneRuns);
+    // 1's step runs on: nobody takes its memory, and BLOCKING waits first in line.
+    assertEquals(blocking, running.get(0).leaseId());
+    assertTrue(running.stream().noneMatch(Decision::granted), running.toString());
+    // 1's step ends. It keeps 5872 MB for its next step from 2 and 3, not from BLOCKING.
+    List<SlotAllocator.RunKeep> oneBetweenSteps =
+        List.of(
+            new SlotAllocator.RunKeep(A, "rr-1", T0.plusSeconds(1), 5872, 0),
+            new SlotAllocator.RunKeep(A, "rr-2", T0.plusSeconds(2), 3872, 0),
+            new SlotAllocator.RunKeep(A, "rr-3", T0.plusSeconds(3), 3872, 0),
+            new SlotAllocator.RunKeep(A, "rr-4", T0.plusSeconds(4), 3872, 5));
+    List<Decision> next =
+        SlotAllocator.allocate(List.of(target(A, "alpha", 3, 10000, 4 * IDLE)), queue, oneBetweenSteps);
+    assertEquals(A, next.get(0).targetId(), "BLOCKING goes next: " + next);
+    assertFalse(next.get(1).granted(), "2 passed BLOCKING: " + next);
+  }
+
+  @Test
+  void aPriorityChangeReRanksWhatWaits() {
+    // Two waiting 6000 MB steps on 10000 MB, room for one. 1 started first at MEDIUM (2), 2 later at
+    // HIGH (3): 2 goes first. 1 moves to BLOCKING (5): now 1 goes first.
+    UUID one = UUID.randomUUID();
+    UUID two = UUID.randomUUID();
+    List<TargetSlots> idle = List.of(target(A, "alpha", 3, 10000, 2 * IDLE));
+    List<Decision> before =
+        SlotAllocator.allocate(idle, List.of(grow(one, "rr-1", 1, 2, 1), grow(two, "rr-2", 2, 3, 2)));
+    assertEquals(two, before.get(0).leaseId());
+    assertTrue(before.get(0).granted() && !before.get(1).granted(), before.toString());
+    List<Decision> after =
+        SlotAllocator.allocate(idle, List.of(grow(one, "rr-1", 1, 5, 1), grow(two, "rr-2", 2, 3, 2)));
+    assertEquals(one, after.get(0).leaseId());
+    assertTrue(after.get(0).granted() && !after.get(1).granted(), after.toString());
+  }
 }

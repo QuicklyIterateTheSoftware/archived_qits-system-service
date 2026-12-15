@@ -303,6 +303,7 @@ public class Leases {
             LeaseSpecs.require(request.spec(), request.slotType(), config.slotImages()),
             request.slotType(),
             releaseMemory);
+    reprioritize(ownerApp, request.ownerRef(), request.priority());
     Lease created;
     try {
       created =
@@ -1827,6 +1828,54 @@ public class Leases {
     ObjectNode node = JsonNodeFactory.instance.objectNode();
     adopt.forEach(node::put);
     return LeaseSpecs.text(node);
+  }
+
+  /**
+   * A create for an owner ref that still has a live lease of a release type, at another priority,
+   * moves that priority to every live lease of its release run (qits-3950): its owner and {@code
+   * rel-} work key, else that lease alone. The create still answers LEASE_EXISTS. So the owner
+   * re-ranks a request's queued work and its growths at once, as its priority changes.
+   */
+  private void reprioritize(String ownerApp, String ownerRef, int priority) {
+    boolean moved =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () -> {
+                  Lease live =
+                      Lease.<Lease>find(
+                              "ownerApp = ?1 and ownerRef = ?2 and state <> ?3",
+                              ownerApp,
+                              ownerRef,
+                              LeaseState.ENDED)
+                          .firstResult();
+                  if (live == null
+                      || live.priority == priority
+                      || live.slotType == null
+                      || !live.slotType.usesReleaseMemory()) {
+                    return false;
+                  }
+                  if (live.workKey != null
+                      && live.workKey.startsWith(RELEASE_WORK_KEY_PREFIX)
+                      && !live.preparer()) {
+                    Lease.update(
+                        "priority = ?1 where ownerApp = ?2 and workKey = ?3 and state <> ?4"
+                            + " and slotType in ?5",
+                        priority,
+                        ownerApp,
+                        live.workKey,
+                        LeaseState.ENDED,
+                        TargetAllocation.RELEASE_TYPES);
+                  } else {
+                    live.priority = priority;
+                  }
+                  LOG.infof(
+                      "%s moved %s (%s) to priority %d",
+                      ownerApp, live.workKey == null ? ownerRef : live.workKey, ownerRef, priority);
+                  return true;
+                });
+    if (moved) {
+      allocation.requestPass();
+    }
   }
 
   private static TargetRefusal leaseExists(String ownerApp, String ownerRef) {

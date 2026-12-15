@@ -595,9 +595,25 @@ public final class SlotAllocator {
 
     /** This request, as work of the release run {@code run} that started at {@code startedAt}. */
     public Request forRun(String run, Instant startedAt) {
+      return forRun(run, startedAt, priority);
+    }
+
+    /**
+     * This request, as work of the release run {@code run} that started at {@code startedAt}, at
+     * the run's {@code priority} (qits-3950: every ask of a run goes at its request's priority).
+     */
+    public Request forRun(String run, Instant startedAt, int priority) {
       return new Request(
           leaseId, type, priority, requestedAt, pinnedTo, chargeBytes, avoiding, builds,
           releaseUnits, run, startedAt);
+    }
+
+    /** Whether this ask goes before {@code run} in the queue: higher priority, then started first. */
+    boolean after(RunKeep run) {
+      if (run.priority() != priority) {
+        return run.priority() > priority;
+      }
+      return runStartedAt != null && run.startedAt() != null && run.startedAt().isBefore(runStartedAt);
     }
 
     /** When it goes in the queue: its run's start, else when it was asked. */
@@ -685,7 +701,13 @@ public final class SlotAllocator {
    * startedAt} and keeps {@code keepMb} more of the target's release memory for its next step than
    * it holds now. No ask of a run that started after it may take that.
    */
-  public record RunKeep(UUID target, String run, Instant startedAt, int keepMb) {}
+  public record RunKeep(UUID target, String run, Instant startedAt, int keepMb, int priority) {
+
+    /** A run at priority 0. */
+    public RunKeep(UUID target, String run, Instant startedAt, int keepMb) {
+      this(target, run, startedAt, keepMb, 0);
+    }
+  }
 
   /**
    * One pass over {@code queue}, in {@link #QUEUE_ORDER}: a decision per request, in that order.
@@ -696,8 +718,10 @@ public final class SlotAllocator {
 
   /**
    * {@link #allocate} with the release runs that run now (qits-3950): an ask of a run sees, on each
-   * target, the release memory less what every run that started before it keeps there ({@link
-   * RunKeep}). A run's own asks use what it keeps.
+   * target, the release memory less what every run that goes before it keeps there ({@link
+   * RunKeep}): one of a higher priority, or of the same that started first. A run's own asks use
+   * what it keeps; a run of a higher priority does not see what a lower one keeps, and takes what
+   * it frees, though it never stops a step that runs.
    */
   public static List<Decision> allocate(
       List<TargetSlots> targets, List<Request> queue, List<RunKeep> runs) {
@@ -724,12 +748,12 @@ public final class SlotAllocator {
     ordered.sort(QUEUE_ORDER);
     // What each run still keeps, by target and run: its own grants this pass use it up.
     Map<UUID, Map<String, int[]>> keeps = new HashMap<>();
-    Map<UUID, Map<String, Instant>> starts = new HashMap<>();
+    Map<UUID, Map<String, RunKeep>> starts = new HashMap<>();
     for (RunKeep run : runs) {
       if (run.keepMb() > 0 && run.target() != null && run.run() != null) {
         keeps.computeIfAbsent(run.target(), t -> new HashMap<>())
             .put(run.run(), new int[] {run.keepMb()});
-        starts.computeIfAbsent(run.target(), t -> new HashMap<>()).put(run.run(), run.startedAt());
+        starts.computeIfAbsent(run.target(), t -> new HashMap<>()).put(run.run(), run);
       }
     }
     List<Decision> decisions = new ArrayList<>();
@@ -768,7 +792,7 @@ public final class SlotAllocator {
       Map<UUID, TargetSlots> state,
       Request request,
       Map<UUID, Map<String, int[]>> keeps,
-      Map<UUID, Map<String, Instant>> starts) {
+      Map<UUID, Map<String, RunKeep>> starts) {
     if (!request.type().usesReleaseMemory() || request.run() == null || keeps.isEmpty()) {
       return state;
     }
@@ -776,11 +800,8 @@ public final class SlotAllocator {
     for (Map.Entry<UUID, Map<String, int[]>> on : keeps.entrySet()) {
       int older = 0;
       for (Map.Entry<String, int[]> run : on.getValue().entrySet()) {
-        Instant started = starts.get(on.getKey()).get(run.getKey());
-        if (!run.getKey().equals(request.run())
-            && started != null
-            && request.runStartedAt() != null
-            && started.isBefore(request.runStartedAt())) {
+        RunKeep other = starts.get(on.getKey()).get(run.getKey());
+        if (!run.getKey().equals(request.run()) && other != null && request.after(other)) {
           older += run.getValue()[0];
         }
       }

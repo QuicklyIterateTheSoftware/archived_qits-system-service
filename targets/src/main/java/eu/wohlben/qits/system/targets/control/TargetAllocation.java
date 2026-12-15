@@ -289,15 +289,18 @@ public class TargetAllocation {
   final class Runs {
     private final Map<String, WorkVolume> volumes;
     private final List<SlotAllocator.RunKeep> keeps;
-    private final Map<UUID, Instant> oldest;
+    private final Map<UUID, SlotAllocator.RunKeep> oldest;
+    private final Map<String, Integer> priorities;
 
     Runs(
         Map<String, WorkVolume> volumes,
         List<SlotAllocator.RunKeep> keeps,
-        Map<UUID, Instant> oldest) {
+        Map<UUID, SlotAllocator.RunKeep> oldest,
+        Map<String, Integer> priorities) {
       this.volumes = volumes;
       this.keeps = keeps;
       this.oldest = oldest;
+      this.priorities = priorities;
     }
 
     List<SlotAllocator.RunKeep> keeps() {
@@ -307,11 +310,17 @@ public class TargetAllocation {
     /** {@code request} of {@code lease} with its order key. */
     Request order(Lease lease, Request request) {
       if (lease.preparer()) {
-        Instant first = lease.targetId == null ? null : oldest.get(lease.targetId);
-        return first == null ? request : request.forRun(null, first);
+        SlotAllocator.RunKeep first = lease.targetId == null ? null : oldest.get(lease.targetId);
+        return first == null
+            ? request
+            : request.forRun(null, first.startedAt(), Math.max(request.priority(), first.priority()));
       }
       WorkVolume volume = volumeOf(lease);
-      return volume == null ? request : request.forRun(runOf(lease), volume.createdAt);
+      String run = runOf(lease);
+      return volume == null
+          ? request
+          : request.forRun(
+              run, volume.createdAt, priorities.getOrDefault(run, request.priority()));
     }
 
     /** Records that one lease of {@code lease}'s run holds {@code mb} now. */
@@ -350,6 +359,15 @@ public class TargetAllocation {
     }
     Map<String, Integer> held = new HashMap<>();
     Set<String> running = new java.util.HashSet<>();
+    // A run's priority: the highest of its leases that have not ended (its owner moves them all).
+    Map<String, Integer> priorities = new HashMap<>();
+    for (Lease lease :
+        Lease.<Lease>list("state <> ?1 and slotType in ?2", LeaseState.ENDED, RELEASE_TYPES)) {
+      String run = runOf(lease);
+      if (run != null) {
+        priorities.merge(run, lease.priority, Math::max);
+      }
+    }
     for (Lease lease :
         Lease.<Lease>list(
             "targetId is not null and state in ?1 and slotType in ?2",
@@ -367,15 +385,24 @@ public class TargetAllocation {
     }
     int floor = Math.max(0, config.release().imageBuildMemory());
     List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
-    Map<UUID, Instant> oldest = new HashMap<>();
+    Map<UUID, SlotAllocator.RunKeep> oldest = new HashMap<>();
     for (String run : running) {
       WorkVolume volume = volumes.get(run);
       int keep = Math.max(0, Math.max(volume.peakReleaseMemory, floor) - held.getOrDefault(run, 0));
-      keeps.add(new SlotAllocator.RunKeep(volume.targetId, run, volume.createdAt, keep));
+      SlotAllocator.RunKeep entry =
+          new SlotAllocator.RunKeep(
+              volume.targetId, run, volume.createdAt, keep, priorities.getOrDefault(run, 0));
+      keeps.add(entry);
+      // The first run in the queue's order there: highest priority, then started first.
       oldest.merge(
-          volume.targetId, volume.createdAt, (a, b) -> a.isBefore(b) ? a : b);
+          volume.targetId,
+          entry,
+          (a, b) ->
+              a.priority() != b.priority()
+                  ? (a.priority() > b.priority() ? a : b)
+                  : (a.startedAt().isBefore(b.startedAt()) ? a : b));
     }
-    return new Runs(volumes, keeps, oldest);
+    return new Runs(volumes, keeps, oldest, priorities);
   }
 
   /**

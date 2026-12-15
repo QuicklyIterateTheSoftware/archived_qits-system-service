@@ -146,13 +146,17 @@ mounted; never purged ones) as it runs at once: its release memory in
 `release.image-build-memory` builds, bounded by its builder's width (`releaseConcurrency`). When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
 asks again later. Release runs go in order (qits-3950): a run is
-one release request, the work of a `rel-` work key with a volume, and its order key is when its
-volume was held. Every release-type ask of a run (its leases, growths and image builds, on its
-target and, unpinned, across targets) goes in the queue by that key, after lease priority and before
-ask time, so a run that started first goes first whenever it asks. A run that runs (a live lease)
+one release request, the work of a `rel-` work key with a volume, and its order key is its priority
+(the highest of its live leases', the request's priority as qits-release sends it), then when its
+volume was held, then ask time. Every release-type ask of a run (its leases, growths and image
+builds, on its target and, unpinned, across targets) goes by that key, so a run of a higher priority
+goes first, and of the same priority the one that started first, whenever it asks. Asking again for
+a live owner ref at another priority (still 409 `LEASE_EXISTS`) moves every live lease of its run
+to that priority: the owner re-ranks a request's work as its priority changes. A run that runs (a live lease)
 keeps on its volume's target `max(peak, release.image-build-memory)` less what it holds there
-(`WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run that started after it may take
-that, so it keeps its turn between its steps. A waiting unpinned ask holds back what it waits for on
+(`WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run after it in that order may take
+that, so it keeps its turn between its steps. A run of a higher priority does not see what a lower
+one keeps; it takes what that one frees, and never stops a step that runs. A waiting unpinned ask holds back what it waits for on
 the target with the most open. The preparer's growths take the oldest run's key there and see no
 keeps: every run's checkout runs in it. Before qits-3950 a 0 MB lease took nothing from the pool and was
 charged in `M`: the pool read 0 used, every placement went to the biggest offer, and 22 containers
