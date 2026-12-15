@@ -83,6 +83,11 @@ record SuiteTargetsConfig(String idpUrl, String clientId, String secret) impleme
       }
 
       @Override
+      public java.time.Duration provisionGrace() {
+        return java.time.Duration.ofMinutes(10);
+      }
+
+      @Override
       public int preparerConcurrency() {
         return 4;
       }

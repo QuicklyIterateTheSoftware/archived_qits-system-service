@@ -109,6 +109,14 @@ public interface TargetsConfig {
     String idleMemory();
 
     /**
+     * How long a release volume no lease ever mounted counts toward its target's requests ahead
+     * (qits-3950). Its first container is due well before; after this it stops counting, so a
+     * request that never comes back cannot hold a target's place.
+     */
+    @io.smallrye.config.WithDefault("10m")
+    Duration provisionGrace();
+
+    /**
      * The release memory, in MB, of an IMAGE_BUILD lease that names none or 0 (qits-3886): what
      * its build is held to take of the target's shared builder and its release memory.
      */

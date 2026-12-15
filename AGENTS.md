@@ -141,7 +141,8 @@ the slot rule, the reservations and `slotsByMemory`; `fits` never grants it. Pla
 least loaded target with room: the largest share of its pool open once held, waited-for and bound
 MB are off (`morePoolFree`), so a burst spreads over every release target by its budget
 (`aBurstOfTwentyRequestsSpreadsOverEveryReleaseTargetByItsBudget`). A target holds only as many provisioned
-requests (live or just-held release volumes) as it runs at once: its release memory in
+requests (volumes a live lease mounts, or held under `release.provision-grace`, 10m, ago and never
+mounted; never purged ones) as it runs at once: its release memory in
 `release.image-build-memory` builds, bounded by its builder's width (`releaseConcurrency`). When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
 asks again later. Before qits-3950 a 0 MB lease took nothing from the pool and was

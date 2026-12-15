@@ -363,9 +363,42 @@ class ReleaseLeasesTest {
       // one ends, and the waiting one takes its place
       service("dev-qits-release").delete(VOLUMES + "/rel-rr-b").then().statusCode(202);
       hold("rel-rr-e").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+      // A volume held and abandoned (no lease ever came) stops holding its place after the grace.
+      hold("rel-rr-f").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+      QuarkusTransaction.requiringNew()
+          .run(
+              () ->
+                  WorkVolume.update(
+                      "createdAt = ?1 where workKey = 'rel-rr-c'",
+                      java.time.Instant.now().minus(java.time.Duration.ofMinutes(11))));
+      hold("rel-rr-f").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
     } finally {
       second.close();
     }
+  }
+
+  /**
+   * qits-3950: on a target that runs one request at once, a volume held and then abandoned holds
+   * its place only for the grace, and one whose request closed (purged) not at all.
+   */
+  @Test
+  void anAbandonedVolumeNeverHoldsATargetsOnlyPlace() throws Exception {
+    UUID lab = connectedLab();
+    offer(lab, "4000").then().statusCode(200);
+    hold("rel-rr-a").then().statusCode(201);
+    hold("rel-rr-b").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // its request closed: the volume is purged and frees the place at once
+    service("dev-qits-release").delete(VOLUMES + "/rel-rr-a").then().statusCode(202);
+    hold("rel-rr-b").then().statusCode(201);
+    hold("rel-rr-c").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // no lease ever came for rel-rr-b: after the grace it no longer counts
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                WorkVolume.update(
+                    "createdAt = ?1 where workKey = 'rel-rr-b'",
+                    java.time.Instant.now().minus(java.time.Duration.ofMinutes(11))));
+    hold("rel-rr-c").then().statusCode(201);
   }
 
   @Test

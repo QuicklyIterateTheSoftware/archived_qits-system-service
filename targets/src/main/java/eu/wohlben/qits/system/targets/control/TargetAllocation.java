@@ -658,9 +658,11 @@ public class TargetAllocation {
 
   /**
    * The release requests each target holds provisioned (qits-3950): its release volumes, not being
-   * purged, that a live lease mounts or that no lease ever mounted yet (just held, its container on
-   * the way). A request whose container ended at a gate holds its volume but no longer counts: it
-   * runs nothing until it moves on.
+   * purged, that a live lease mounts, or that no lease ever mounted and were held less than {@code
+   * release.provision-grace} ago (its container on the way). A request whose container ended at a
+   * gate holds its volume but no longer counts: it runs nothing until it moves on. A volume held
+   * and then abandoned stops counting after the grace, and one being purged (its request closed)
+   * never counts, so no such volume holds a target's place for ever.
    */
   Map<UUID, Integer> provisionedInTransaction() {
     Set<String> live = new java.util.HashSet<>();
@@ -688,7 +690,11 @@ public class TargetAllocation {
         continue;
       }
       String key = volume.ownerApp + "/" + volume.workKey;
-      if (live.contains(key) || !ever.contains(key)) {
+      boolean fresh =
+          !ever.contains(key)
+              && volume.createdAt != null
+              && volume.createdAt.isAfter(Instant.now().minus(config.release().provisionGrace()));
+      if (live.contains(key) || fresh) {
         provisioned.merge(volume.targetId, 1, Integer::sum);
       }
     }
