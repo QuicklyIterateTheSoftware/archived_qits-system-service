@@ -1772,6 +1772,14 @@ components:
           type: string
         purgeRequestedAt:
           $ref: "#/components/schemas/Instant"
+        lostAt:
+          $ref: "#/components/schemas/Instant"
+          description: "When the volume was lost with its target, offline past the\
+            \ grace (qits-3962); purge it and hold it again"
+          type: string
+        lostDetail:
+          type: string
+          description: "Why it was lost: the target and since when it is offline"
   securitySchemes:
     SecurityScheme:
       type: openIdConnect
@@ -1844,7 +1852,9 @@ paths:
           description: "NOT_A_TENANT, SLOT_TYPE_NOT_YOURS, or REPOSITORY_NOT_IN_PROJECT:\
             \ the repository is not of the lease's own project"
         "409":
-          description: "LEASE_EXISTS: a live lease for this ownerRef"
+          description: "LEASE_EXISTS: a live lease for this ownerRef; WORK_VOLUME_LOST:\
+            \ the work's volume was lost with its offline target (qits-3962), so purge\
+            \ it and hold it again first"
         "401":
           description: Not Authorized
       tags:
@@ -4342,7 +4352,8 @@ paths:
           type: string
       responses:
         "202":
-          description: Marked; the runner removes it with the next estate
+          description: "Marked; the runner removes it with the next estate. A lost\
+            \ volume's row goes at once (qits-3962): its work may be held again"
           content:
             application/json:
               schema:
@@ -4393,10 +4404,11 @@ paths:
         "403":
           description: "NOT_A_TENANT, or SLOT_TYPE_NOT_YOURS: not a RELEASE tenant"
         "409":
-          description: "WORK_VOLUME_PURGING: the volume is being purged; NO_RELEASE_TARGET:\
-            \ no available target offers release memory; RELEASE_TARGETS_BUSY: every\
-            \ release target holds as many requests as it runs at once, so ask again\
-            \ later"
+          description: "WORK_VOLUME_PURGING: the volume is being purged; WORK_VOLUME_LOST:\
+            \ it was lost with its offline target (qits-3962), so purge it and hold\
+            \ it again; NO_RELEASE_TARGET: no available target offers release memory;\
+            \ RELEASE_TARGETS_BUSY: every release target holds as many requests as\
+            \ it runs at once, so ask again later"
         "401":
           description: Not Authorized
       tags:

@@ -3,5 +3,7 @@
   "workKey": "rel-rr-1",
   "targetId": "00000000-0000-4000-8000-000000000001",
   "volumeName": "qits-system-runner-work-rel-rr-1-00000000",
-  "purgeRequestedAt": "2026-01-01T00:00:00Z"
+  "purgeRequestedAt": "2026-01-01T00:00:00Z",
+  "lostAt": null,
+  "lostDetail": null
 }

@@ -66,6 +66,9 @@ public class TargetAllocation {
   /** The queued detail of a lease whose work volume is being purged. */
   static final String VOLUME_PURGING = "its work volume is being purged";
 
+  /** The detail of a QUEUED lease whose work volume was lost with its offline target (qits-3962). */
+  static final String VOLUME_LOST = "its work volume was lost with its offline target";
+
   @Inject TargetPresence presence;
 
   @Inject TargetEvents events;
@@ -192,6 +195,12 @@ public class TargetAllocation {
         if (volume != null) {
           if (volume.purgeRequestedAt != null) {
             if (setDetail(lease, VOLUME_PURGING)) {
+              changed.add(lease);
+            }
+            continue;
+          }
+          if (volume.lost()) {
+            if (setDetail(lease, VOLUME_LOST)) {
               changed.add(lease);
             }
             continue;
@@ -352,7 +361,8 @@ public class TargetAllocation {
   /** {@link Runs} now, inside the caller's transaction. */
   Runs runsInTransaction() {
     Map<String, WorkVolume> volumes = new HashMap<>();
-    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list(
+        "purgeRequestedAt is null and lostAt is null")) {
       if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
         volumes.put(volume.ownerApp + "/" + volume.workKey, volume);
       }
@@ -552,7 +562,7 @@ public class TargetAllocation {
                   WorkVolume volume =
                       WorkVolume.findById(new WorkVolume.Key(lease.ownerApp, lease.workKey));
                   if (volume != null) {
-                    if (volume.purgeRequestedAt != null) {
+                    if (volume.purgeRequestedAt != null || volume.lost()) {
                       continue;
                     }
                     pinned = volume.targetId;
@@ -832,7 +842,8 @@ public class TargetAllocation {
       }
     }
     Map<UUID, Integer> provisioned = new HashMap<>();
-    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list(
+        "purgeRequestedAt is null and lostAt is null")) {
       if (volume.workKey == null || !volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
         continue;
       }
@@ -863,7 +874,8 @@ public class TargetAllocation {
    */
   Map<UUID, Long> pendingReleaseInTransaction() {
     Map<String, WorkVolume> volumes = new HashMap<>();
-    for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
+    for (WorkVolume volume : WorkVolume.<WorkVolume>list(
+        "purgeRequestedAt is null and lostAt is null")) {
       if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
         volumes.put(volume.ownerApp + "/" + volume.workKey, volume);
       }

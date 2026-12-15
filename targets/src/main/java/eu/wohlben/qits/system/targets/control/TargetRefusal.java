@@ -35,6 +35,13 @@ public class TargetRefusal extends SystemException {
   /** A hold of a work volume that is marked for purging (qits-3371, 409). */
   public static final String WORK_VOLUME_PURGING = "WORK_VOLUME_PURGING";
 
+  /**
+   * A hold of a work volume, or a lease of its work, after the volume was lost: its target has been
+   * offline past {@code qits.system.targets.offline-grace} (qits-3962, 409). The owner purges it and
+   * holds a new one, which lands on an online target.
+   */
+  public static final String WORK_VOLUME_LOST = "WORK_VOLUME_LOST";
+
   /** A hold of a work volume when no available target offers release memory (qits-3371, 409). */
   public static final String NO_RELEASE_TARGET = "NO_RELEASE_TARGET";
 

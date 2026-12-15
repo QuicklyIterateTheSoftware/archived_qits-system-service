@@ -175,6 +175,16 @@ record SuiteTargetsConfig(String idpUrl, String clientId, String secret) impleme
   }
 
   @Override
+  public Duration offlineGrace() {
+    return Duration.ofMinutes(3);
+  }
+
+  @Override
+  public String offlineCheckInterval() {
+    return "30s";
+  }
+
+  @Override
   public Duration silenceLimit() {
     return Duration.ofMinutes(1);
   }

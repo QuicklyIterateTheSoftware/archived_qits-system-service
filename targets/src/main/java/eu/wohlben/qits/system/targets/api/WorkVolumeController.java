@@ -85,7 +85,9 @@ public class WorkVolumeController {
   @APIResponse(
       responseCode = "409",
       description =
-          "WORK_VOLUME_PURGING: the volume is being purged; NO_RELEASE_TARGET: no available target"
+          "WORK_VOLUME_PURGING: the volume is being purged; WORK_VOLUME_LOST: it was lost with its"
+              + " offline target (qits-3962), so purge it and hold it again; NO_RELEASE_TARGET: no"
+              + " available target"
               + " offers release memory; RELEASE_TARGETS_BUSY: every release target holds as many"
               + " requests as it runs at once, so ask again later")
   public Response hold(@PathParam("workKey") String workKey) {
@@ -102,7 +104,9 @@ public class WorkVolumeController {
   @Operation(operationId = "purgeWorkVolume", summary = "Purge the caller's work volume on its target")
   @APIResponse(
       responseCode = "202",
-      description = "Marked; the runner removes it with the next estate",
+      description =
+          "Marked; the runner removes it with the next estate. A lost volume's row goes at once"
+              + " (qits-3962): its work may be held again",
       content = @Content(schema = @Schema(implementation = TargetViews.WorkVolumeDto.class)))
   @APIResponse(responseCode = "403", description = "NOT_A_TENANT")
   @APIResponse(responseCode = "404", description = "The caller has no such work volume")
@@ -182,6 +186,8 @@ public class WorkVolumeController {
         volume.workKey,
         volume.targetId,
         volume.volumeName,
-        volume.purgeRequestedAt);
+        volume.purgeRequestedAt,
+        volume.lostAt,
+        volume.lostDetail);
   }
 }

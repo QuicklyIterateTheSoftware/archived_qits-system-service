@@ -4,6 +4,8 @@
     "workKey": "agent-00000000-0000-4000-8000-000000000003",
     "targetId": "00000000-0000-4000-8000-000000000001",
     "volumeName": "qits-system-runner-work-agent-00000000-0000-4000-8000-000000000003-00000000",
-    "purgeRequestedAt": null
+    "purgeRequestedAt": null,
+    "lostAt": null,
+    "lostDetail": null
   }
 ]

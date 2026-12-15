@@ -59,6 +59,15 @@ public interface TargetsConfig {
   Duration reconnectGrace();
 
   /**
+   * How long a target may be without a connection before it is offline (qits-3962, {@link
+   * OfflineTargets}): its release volumes are lost and its release leases ENDED.
+   */
+  Duration offlineGrace();
+
+  /** How often the targets are judged against {@link #offlineGrace}. */
+  String offlineCheckInterval();
+
+  /**
    * How long a runner connection may send no frame before it is dropped as silent (qits-2944): a
    * sleeping machine's socket otherwise stays open until TCP gives up.
    */

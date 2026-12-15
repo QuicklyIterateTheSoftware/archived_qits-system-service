@@ -391,6 +391,16 @@
       "operations" : [ ]
     },
     {
+      "entity" : "eu.wohlben.qits.system.targets.entity.LostWorkVolume",
+      "table" : "lost_work_volume",
+      "marking" : "technical",
+      "reason" : "Tombstone of a volume left on an offline node: the node's estate reads it as a purge, and the work volume a person reads is the WorkVolume row.",
+      "projectionOf" : null,
+      "knownGap" : null,
+      "dtos" : [ ],
+      "operations" : [ ]
+    },
+    {
       "entity" : "eu.wohlben.qits.system.targets.entity.ReleasePreparer",
       "table" : "release_preparer",
       "marking" : "domain",

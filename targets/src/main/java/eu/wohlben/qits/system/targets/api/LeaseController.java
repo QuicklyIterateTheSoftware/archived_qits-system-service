@@ -176,7 +176,11 @@ public class LeaseController {
       description =
           "NOT_A_TENANT, SLOT_TYPE_NOT_YOURS, or REPOSITORY_NOT_IN_PROJECT: the repository is not"
               + " of the lease's own project")
-  @APIResponse(responseCode = "409", description = "LEASE_EXISTS: a live lease for this ownerRef")
+  @APIResponse(
+      responseCode = "409",
+      description =
+          "LEASE_EXISTS: a live lease for this ownerRef; WORK_VOLUME_LOST: the work's volume was"
+              + " lost with its offline target (qits-3962), so purge it and hold it again first")
   public Response create(CreateLeaseRequest request) {
     if (request == null) {
       throw TargetRefusal.badRequest("A lease needs a slotType, an ownerRef and a spec");

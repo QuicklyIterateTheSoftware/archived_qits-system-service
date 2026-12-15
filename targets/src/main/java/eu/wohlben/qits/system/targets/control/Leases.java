@@ -8,6 +8,7 @@ import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.SlotType;
 import eu.wohlben.qits.system.targets.entity.Target;
+import eu.wohlben.qits.system.targets.entity.WorkVolume;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -317,6 +318,7 @@ public class Leases {
                         > 0) {
                       throw leaseExists(ownerApp, request.ownerRef());
                     }
+                    requireVolumeNotLost(ownerApp, request.workKey());
                     Lease lease = new Lease();
                     lease.id = Ids.newId();
                     lease.slotType = request.slotType();
@@ -351,6 +353,26 @@ public class Leases {
     events.leaseChanged(created);
     allocation.requestPass();
     return created;
+  }
+
+  /**
+   * Refuses a lease of a piece of work whose volume was lost (qits-3962): it would be pinned to a
+   * target that is offline. The owner purges the volume and holds a new one first.
+   */
+  private static void requireVolumeNotLost(String ownerApp, String workKey) {
+    if (workKey == null) {
+      return;
+    }
+    WorkVolume volume = WorkVolume.findById(new WorkVolume.Key(ownerApp, workKey));
+    if (volume != null && volume.lost()) {
+      throw TargetRefusal.conflict(
+          TargetRefusal.WORK_VOLUME_LOST,
+          "Work volume "
+              + workKey
+              + " was lost ("
+              + volume.lostDetail
+              + "); purge it and hold it again before asking for its leases");
+    }
   }
 
   public List<Lease> list(Filter filter) {
@@ -1343,6 +1365,73 @@ public class Leases {
     allocation.estateChanged(settled.targetId);
     allocation.requestPass();
     return new Abandoned(settled, before[0]);
+  }
+
+  /**
+   * The leases the loss of {@code targetId} ends (qits-3962), in id order: every live lease of the
+   * work of a volume {@code lost} there, QUEUED ones too (the volume pins them to the offline target),
+   * and every live RELEASE or IMAGE_BUILD lease on the target but its standing preparer, which its
+   * runner brings back.
+   */
+  public List<UUID> lostWith(UUID targetId, List<WorkVolumes.Lost> lost) {
+    return QuarkusTransaction.requiringNew()
+        .call(
+            () -> {
+              java.util.TreeSet<UUID> ids = new java.util.TreeSet<>();
+              for (WorkVolumes.Lost volume : lost) {
+                Lease.<Lease>find(
+                        "ownerApp = ?1 and workKey = ?2 and state <> ?3",
+                        volume.ownerApp(),
+                        volume.workKey(),
+                        LeaseState.ENDED)
+                    .list()
+                    .forEach(lease -> ids.add(lease.id));
+              }
+              Lease.<Lease>find(
+                      "targetId = ?1 and state <> ?2 and slotType in ?3 and role is null",
+                      targetId,
+                      LeaseState.ENDED,
+                      List.of(SlotType.RELEASE, SlotType.IMAGE_BUILD))
+                  .list()
+                  .forEach(lease -> ids.add(lease.id));
+              return List.copyOf(ids);
+            });
+  }
+
+  /** A lease a target's loss ended (qits-3962), and the state it was in before. */
+  public record LostLease(Lease lease, LeaseState before) {}
+
+  /**
+   * Ends a lease of a target that is offline past the grace (qits-3962): ENDED in the books, with
+   * {@code ended_at = now} and {@code detail}, a growth it waited for dropped. Its runner removes the
+   * container when it returns, since no estate lists it. Announced; null when it had ENDED already.
+   */
+  public LostLease endLost(UUID id, Instant now, String detail) {
+    LeaseState[] before = {null};
+    Lease ended =
+        QuarkusTransaction.requiringNew()
+            .call(
+                () -> {
+                  Lease lease = Lease.findById(id, LockModeType.PESSIMISTIC_WRITE);
+                  if (lease == null || lease.state == LeaseState.ENDED) {
+                    return null;
+                  }
+                  before[0] = lease.state;
+                  lease.state = LeaseState.ENDED;
+                  lease.endedAt = now;
+                  lease.detail = detail;
+                  lease.releaseMemoryRequested = null;
+                  lease.releaseMemoryRequestedAt = null;
+                  return lease;
+                });
+    if (ended == null) {
+      return null;
+    }
+    LOG.warnf(
+        "Lease %s (%s %s of %s) is ENDED: %s",
+        ended.id, ended.slotType, ended.ownerRef, ended.ownerApp, detail);
+    events.leaseChanged(ended);
+    return new LostLease(ended, before[0]);
   }
 
   /**

@@ -566,7 +566,18 @@ public class TargetViews {
 
   @Schema(name = "WorkVolume")
   public record WorkVolumeDto(
-      String ownerApp, String workKey, UUID targetId, String volumeName, Instant purgeRequestedAt) {}
+      String ownerApp,
+      String workKey,
+      UUID targetId,
+      String volumeName,
+      Instant purgeRequestedAt,
+      @Schema(
+              description =
+                  "When the volume was lost with its target, offline past the grace (qits-3962);"
+                      + " purge it and hold it again")
+          Instant lostAt,
+      @Schema(description = "Why it was lost: the target and since when it is offline")
+          String lostDetail) {}
 
   /**
    * The image one slot type keeps warm (qits-1692): the newest released version of its slot image,

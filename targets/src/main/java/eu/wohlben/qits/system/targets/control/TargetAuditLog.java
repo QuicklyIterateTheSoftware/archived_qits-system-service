@@ -55,6 +55,18 @@ public class TargetAuditLog {
    */
   public static final String WORK_VOLUME_PURGE = "WORK_VOLUME_PURGE";
 
+  /**
+   * A release work volume lost because its target was offline past the offline grace (qits-3962):
+   * {@code resource} the volume's name, {@code args {ownerApp, workKey}}.
+   */
+  public static final String WORK_VOLUME_LOST = "WORK_VOLUME_LOST";
+
+  /**
+   * A live lease ENDED because its target was offline past the offline grace (qits-3962): a lease
+   * of a lost volume's work, or a release lease on that target; {@code args {from, to: ENDED}}.
+   */
+  public static final String LEASE_LOST = "LEASE_LOST";
+
   /** The most rows one read answers. */
   public static final int MAX_READ = 500;
 

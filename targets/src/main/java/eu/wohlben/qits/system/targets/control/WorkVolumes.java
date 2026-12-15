@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
+import eu.wohlben.qits.system.targets.entity.LostWorkVolume;
 import eu.wohlben.qits.system.targets.entity.WorkVolume;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,6 +39,13 @@ import org.jboss.logging.Logger;
  * The runner makes the volume from the estate's {@code workVolumes}. The volume outlives the leases
  * that mount it, as every work volume does, and the owner removes it with its purge when the request
  * ends.
+ *
+ * <p><b>A release volume on a target offline past the grace is lost</b> (qits-3962, {@link
+ * OfflineTargets}). Its row is marked ({@code lost_at}): a hold answers 409 {@link
+ * TargetRefusal#WORK_VOLUME_LOST}, and the owner's purge deletes the row at once, whatever its leases
+ * (they were ended with the loss), so the next hold places a new volume on an online target. The
+ * volume on the offline node is a {@link LostWorkVolume} row, carried in that node's {@code purges}
+ * and reaped like a purge once its runner no longer reports the volume.
  */
 @ApplicationScoped
 public class WorkVolumes {
@@ -102,6 +110,15 @@ public class WorkVolumes {
   private Commissioned held(String ownerApp, String workKey) {
     WorkVolume existing = WorkVolume.findById(new WorkVolume.Key(ownerApp, workKey));
     if (existing != null) {
+      if (existing.lost()) {
+        throw TargetRefusal.conflict(
+            TargetRefusal.WORK_VOLUME_LOST,
+            "Work volume "
+                + workKey
+                + " was lost ("
+                + existing.lostDetail
+                + "); purge it, then hold it again on an online target");
+      }
       if (existing.purgeRequestedAt != null) {
         throw TargetRefusal.conflict(
             TargetRefusal.WORK_VOLUME_PURGING,
@@ -140,7 +157,9 @@ public class WorkVolumes {
         .call(
             () ->
                 WorkVolume.<WorkVolume>find(
-                        "targetId = ?1 and purgeRequestedAt is null order by workKey", targetId)
+                        "targetId = ?1 and purgeRequestedAt is null and lostAt is null"
+                            + " order by workKey",
+                        targetId)
                     .list()
                     .stream()
                     // An adopted volume keeps its own name; the runner makes only derived ones.
@@ -252,6 +271,12 @@ public class WorkVolumes {
               if (volume == null) {
                 throw TargetRefusal.notFound(ownerApp + " has no work volume " + workKey);
               }
+              if (volume.lost()) {
+                // qits-3962: its leases ended with the loss, and the volume on the offline node is a
+                // LostWorkVolume row of its own: the row goes now, so the work may be held again.
+                volume.delete();
+                return new Marked(volume, false);
+              }
               long inUse =
                   Lease.count(
                       "ownerApp = ?1 and workKey = ?2 and state in ?3", ownerApp, workKey, IN_USE);
@@ -279,18 +304,68 @@ public class WorkVolumes {
     allocation.requestPass();
   }
 
-  /** The volume names whose purge {@code targetId}'s estate carries. */
+  /**
+   * The volume names whose purge {@code targetId}'s estate carries: the volumes marked for purging,
+   * and the ones lost there while it was offline (qits-3962).
+   */
   public List<String> purgesOf(UUID targetId) {
     return QuarkusTransaction.requiringNew()
         .call(
-            () ->
-                WorkVolume.<WorkVolume>find(
-                        "targetId = ?1 and purgeRequestedAt is not null order by volumeName",
-                        targetId)
-                    .list()
-                    .stream()
-                    .map(v -> v.volumeName)
-                    .toList());
+            () -> {
+              java.util.TreeSet<String> names = new java.util.TreeSet<>();
+              WorkVolume.<WorkVolume>find(
+                      "targetId = ?1 and purgeRequestedAt is not null", targetId)
+                  .list()
+                  .forEach(v -> names.add(v.volumeName));
+              LostWorkVolume.<LostWorkVolume>find("targetId", targetId)
+                  .list()
+                  .forEach(v -> names.add(v.volumeName));
+              return List.copyOf(names);
+            });
+  }
+
+  /** A volume lost on an offline target (qits-3962): whose it was, and its name there. */
+  public record Lost(String ownerApp, String workKey, String volumeName) {}
+
+  /**
+   * Loses every release volume {@code targetId} holds (qits-3962): the target has been offline past
+   * the grace. Each row is marked lost with {@code detail}, or, when it was being purged already,
+   * deleted, so its work may be held again either way; the volume on the node becomes a {@link
+   * LostWorkVolume}, purged when the node's runner returns. Answers what was lost now; a volume lost
+   * before is not answered again.
+   */
+  public List<Lost> loseOn(UUID targetId, Instant now, String detail) {
+    return QuarkusTransaction.requiringNew()
+        .call(
+            () -> {
+              List<Lost> lost = new ArrayList<>();
+              for (WorkVolume volume :
+                  WorkVolume.<WorkVolume>find(
+                          "targetId = ?1 and lostAt is null and workKey like ?2 order by workKey",
+                          targetId,
+                          Leases.RELEASE_WORK_KEY_PREFIX + "%")
+                      .withLock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+                      .list()) {
+                if (LostWorkVolume.findById(new LostWorkVolume.Key(targetId, volume.volumeName))
+                    == null) {
+                  LostWorkVolume left = new LostWorkVolume();
+                  left.targetId = targetId;
+                  left.volumeName = volume.volumeName;
+                  left.ownerApp = volume.ownerApp;
+                  left.workKey = volume.workKey;
+                  left.lostAt = now;
+                  left.persist();
+                }
+                if (volume.purgeRequestedAt != null) {
+                  volume.delete();
+                } else {
+                  volume.lostAt = now;
+                  volume.lostDetail = detail;
+                }
+                lost.add(new Lost(volume.ownerApp, volume.workKey, volume.volumeName));
+              }
+              return lost;
+            });
   }
 
   /**
@@ -306,6 +381,15 @@ public class WorkVolumes {
         .call(
             () -> {
               int reaped = 0;
+              for (LostWorkVolume volume :
+                  LostWorkVolume.<LostWorkVolume>find("targetId", targetId).list()) {
+                if (!held.contains(volume.volumeName)) {
+                  LOG.infof(
+                      "Lost work volume %s is purged from target %s", volume.volumeName, targetId);
+                  volume.delete();
+                  reaped++;
+                }
+              }
               for (WorkVolume volume :
                   WorkVolume.<WorkVolume>find(
                           "targetId = ?1 and purgeRequestedAt is not null", targetId)

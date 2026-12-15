@@ -295,6 +295,16 @@ that outlive a network outage, and FAILED would have the returning runner remove
 RUNNING lease whose target holds no connection is ENDED at once, never ENDING: no runner is there to
 report the container gone.
 
+**A target offline past the grace gives up its release work** (qits-3962, `OfflineTargets`). A
+target without a connection for `qits.system.targets.offline-grace` (PT3M) loses each release work
+volume it holds (`work_volume.lost_at`, a `lost_work_volume` row per volume left on the node), ENDs
+every live lease of that work and every RELEASE or IMAGE_BUILD lease on it but its preparer, and
+FAILs the RUNNING commands of that work. A hold or a lease of lost work answers 409
+`WORK_VOLUME_LOST`; the owner's purge deletes a lost row at once, whatever its leases, so its next
+hold lands on an online target. `purgesOf` carries the lost volumes, so the returning runner removes
+them, and `onVolumes` reaps their rows. Lost rows count nowhere in placement. `OfflineTargetsTest`
+holds it.
+
 **A purge is refused only while a placed lease holds the volume** (qits-3212). `WorkVolumes.IN_USE`
 — GRANTED, RUNNING, EXITED, FAILED, ENDING — is the one list both purges check; a QUEUED lease of the
 same work waits on the mark (`TargetAllocation`'s `VOLUME_PURGING` detail) and is placed afresh once

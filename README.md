@@ -513,6 +513,17 @@ names all three options. `qits targets reset-mirror` asks it from the CLI.
   is left to the absent deadline below. `target_id` and `granted_at` are cleared, `detail = "target <name> went away
   before it started the lease (granted <grantedAt>); queued again"`, announced, and audited as
   `LEASE_REQUEUED` by `qits-system`. RUNNING, EXITED, FAILED and ENDING leases are left alone.
+- **A target offline past `qits.system.targets.offline-grace` (PT3M) gives up its release work**
+  (qits-3962, `control/OfflineTargets`, every `offline-check-interval`, 30s): each release work
+  volume it holds is lost (`work_volume.lost_at`, `lost_detail`; V30), so a hold or a lease of that
+  work answers 409 `WORK_VOLUME_LOST`, and the owner's purge deletes the row at once and its next hold
+  lands on an online target. Every live lease of that work (QUEUED too) and every RELEASE or
+  IMAGE_BUILD lease on the target but its preparer is ENDED (`detail = "lost: target <name> offline
+  since <instant>"`, `LEASE_LOST`), and every RUNNING command of that work FAILED. The volume on the
+  node is a `lost_work_volume` row: the node's estate carries it in `purges`, so its returning runner
+  removes it (and the ENDED leases' containers, which no estate lists), and the row goes once the
+  runner no longer reports it. Nothing is placed there while it is offline: only a connected target
+  is available. CI, WORKSPACE, DESK and AGENT leases are left to the absent deadline.
 - **A target gone past `qits.system.leases.absent-deadline` (PT30M) has its leases settled**
   (qits-2227, same sweep): no open connection for that long — counted from its last connection's
   close, or from this process's start for a target it has not seen since — and every RUNNING CI or
@@ -698,7 +709,8 @@ The targets module's keys are `qits.system.targets.*`, defaulted in
 `release.image-build-memory=4000` (qits-3886: the MB of an IMAGE_BUILD lease that names none), `probe-image` (optional: the probe runs the newest WORKSPACE,
 else DESK, else AGENT, lease's image first), `node-mirror-image` (optional, qits-3003: an override of
 the node mirror's full image; unset is the pinned `MirrorNodeImage.VERSION`, qits-3010), `registry-mirrors.{registry-hosts,mirror-hosts,
-upstreams}`, `runner-version-override`, `reconnect-grace=PT2M`, `silence-limit=PT1M` and
+upstreams}`, `runner-version-override`, `reconnect-grace=PT2M`, `offline-grace=PT3M` and
+`offline-check-interval=30s` (qits-3962), `silence-limit=PT1M` and
 `silence-check-interval=15s` (qits-2944: a runner connection silent that long is dropped),
 `commission-reconcile-interval=1h`,
 `public-url` (wss base), `estate-interval=PT1M`, `node-memory-reserve=2g` (qits-2362: a target's lease capacity is min(memoryMaxBytes, memoryTotalBytes) less this, kept for the node's own processes; a target's own `nodeMemoryReserve` replaces it for that target, qits-2844; the shared buildkitd is charged separately, at its reported builderMemoryBytes, on a target that takes CI — qits-2503), `healthcheck.schedule`, `healthcheck.timeout=PT5M`,

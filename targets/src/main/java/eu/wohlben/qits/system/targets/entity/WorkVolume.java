@@ -49,6 +49,23 @@ public class WorkVolume extends PanacheEntityBase {
   @Column(name = "peak_release_memory", nullable = false)
   public int peakReleaseMemory;
 
+  /**
+   * When the volume was lost (qits-3962): its target was offline past {@code
+   * qits.system.targets.offline-grace}. A lost volume pins nothing and is held again only after its
+   * owner purges it; the volume on the node is a {@link LostWorkVolume} until its runner removes it.
+   */
+  @Column(name = "lost_at")
+  public Instant lostAt;
+
+  /** Why it was lost, for its owner and the operator: the target and since when it is offline. */
+  @Column(name = "lost_detail")
+  public String lostDetail;
+
+  /** Whether the volume is lost (qits-3962). */
+  public boolean lost() {
+    return lostAt != null;
+  }
+
   /** The composite key. */
   public static class Key implements Serializable {
     private static final long serialVersionUID = 1L;
