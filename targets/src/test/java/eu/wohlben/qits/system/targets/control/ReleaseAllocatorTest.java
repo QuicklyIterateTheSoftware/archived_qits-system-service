@@ -699,7 +699,7 @@ class ReleaseAllocatorTest {
     pools.put("two", 9000);
     pools.put("three", 13500);
     Map<String, Integer> runsAtOnce = new java.util.HashMap<>();
-    pools.forEach((name, mb) -> runsAtOnce.put(name, SlotAllocator.releaseConcurrency(mb, null, 4000)));
+    pools.forEach((name, mb) -> runsAtOnce.put(name, SlotAllocator.releaseConcurrency(mb, 0, 4000)));
     assertEquals(Map.of("one", 1, "two", 2, "three", 3), runsAtOnce);
     int[][] steps = {{3000, 1000}, {2000}, {4000}};
     Replayed outcome = replay(pools, runsAtOnce, 20, steps);
@@ -709,11 +709,82 @@ class ReleaseAllocatorTest {
 
   @Test
   void whatATargetRunsAtOnceIsItsMemoryInBuildsBoundByItsBuilder() {
-    assertEquals(6, SlotAllocator.releaseConcurrency(24000, null, 4000));
-    assertEquals(1, SlotAllocator.releaseConcurrency(24000, 1, 4000), "one build at a time: one");
-    assertEquals(3, SlotAllocator.releaseConcurrency(13000, 4, 4000));
-    assertEquals(1, SlotAllocator.releaseConcurrency(2000, null, 4000), "a small pool still runs one");
-    assertEquals(0, SlotAllocator.releaseConcurrency(0, 2, 4000), "no pool, nothing");
+    assertEquals(6, SlotAllocator.releaseConcurrency(24000, 0, 4000), "an unknown builder");
+    assertEquals(
+        2, SlotAllocator.releaseConcurrency(24000, 8192, 4000), "an 8 GiB builder holds two");
+    assertEquals(6, SlotAllocator.releaseConcurrency(24000, 24000, 4000), "qits-3957: the pool");
+    assertEquals(3, SlotAllocator.releaseConcurrency(13000, 13000, 4000));
+    assertEquals(1, SlotAllocator.releaseConcurrency(2000, 0, 4000), "a small pool still runs one");
+    assertEquals(0, SlotAllocator.releaseConcurrency(0, 8192, 4000), "no pool, nothing");
+  }
+
+  // --- the builder follows the release memory (qits-3957) -----------------------------------------
+
+  /** {@code pool} MB offered and a builder of as much, as the runner runs it since qits-3957. */
+  private static TargetSlots budget(int pool) {
+    return new TargetSlots(A, "workstation", 4, null, null, null, true, false, false)
+        .withRelease(new ReleasePool(pool, 0).withBuilder(pool * MB, 0));
+  }
+
+  private static int grantedOf(int pool, int count, int mb) {
+    List<Request> queue = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      queue.add(image(mb));
+    }
+    return (int) granted(SlotAllocator.allocate(List.of(budget(pool)), queue));
+  }
+
+  @Test
+  void aNodeWith40000MbOfReleaseMemoryRunsSixBuildsOf6000MbAtOnce() {
+    assertEquals(6, grantedOf(40000, 8, 6000));
+  }
+
+  @Test
+  void aLaptopSizedNodeRunsWhatFits() {
+    assertEquals(2, grantedOf(13000, 4, 6000));
+    assertEquals(1, grantedOf(6000, 4, 6000));
+  }
+
+  @Test
+  void aChangedReleaseMemoryChangesHowManyRunAtOnce() {
+    assertEquals(3, grantedOf(20000, 8, 6000));
+    assertEquals(6, grantedOf(40000, 8, 6000));
+    assertEquals(3, SlotAllocator.releaseConcurrency(20000, 20000, 6000));
+    assertEquals(6, SlotAllocator.releaseConcurrency(40000, 40000, 6000));
+  }
+
+  /**
+   * The runner's gate admits {@code max(1, ⌊B / 8 GiB⌋)} CI builds (its {@code
+   * BuildkitSettings.budget}); {@code builderFits} admits as many 8 GiB image builds into the same
+   * {@code B}. One figure, two doors, the same answer.
+   */
+  @Test
+  void builderFitsAndTheRunnersGateAgree() {
+    int perBuild = 8192;
+    for (int pool : new int[] {6000, 8192, 13000, 20000, 40000, 47000}) {
+      int gate = Math.max(1, pool / perBuild);
+      ReleasePool p = new ReleasePool(pool * 4, 0).withBuilder(pool * MB, 0);
+      int admitted = 0;
+      while (p.builderFits(perBuild) && admitted < 100) {
+        p = p.plus(perBuild, perBuild);
+        admitted++;
+      }
+      assertEquals(gate, admitted, pool + " MB");
+    }
+  }
+
+  @Test
+  void aBuilderInsideTheReleaseMemoryIsNotChargedToTheOtherLeasesAgain() {
+    Target row = new Target();
+    row.maxReleaseMemory = 40000;
+    row.builderMemoryBytes = 40000 * MB;
+    assertEquals(0L, TargetAllocation.builderChargeOf(row), "one budget, held back once");
+    row.builderMemoryBytes = 8 * GIB;
+    assertEquals(0L, TargetAllocation.builderChargeOf(row), "an older runner's builder fits in it");
+    row.maxReleaseMemory = null;
+    assertEquals(8 * GIB, TargetAllocation.builderChargeOf(row), "none offered: as before");
+    row.maxReleaseMemory = 6000;
+    assertEquals(8 * GIB - 6000 * MB, TargetAllocation.builderChargeOf(row), "only what is beyond");
   }
 
   @Test
@@ -1033,5 +1104,109 @@ class ReleaseAllocatorTest {
         SlotAllocator.allocate(idle, List.of(grow(one, "rr-1", 1, 5, 1), grow(two, "rr-2", 2, 3, 2)));
     assertEquals(one, after.get(0).leaseId());
     assertTrue(after.get(0).granted() && !after.get(1).granted(), after.toString());
+  }
+
+  // --- learned sizing and the CPUs (qits-3958) ---------------------------------------------------
+
+  private static final SlotAllocator.Cpu IDLE_24 = new SlotAllocator.Cpu(24, 3.5);
+  private static final SlotAllocator.Cpu BUSY_24 = new SlotAllocator.Cpu(24, 24.0);
+
+  /** A 24-core node with {@code pool} MB of release memory, {@code used} held. */
+  private static TargetSlots node(UUID id, String name, int pool, int used, SlotAllocator.Cpu cpu) {
+    return new TargetSlots(id, name, 4, null, null, null, true, false, false)
+        .withRelease(new ReleasePool(pool, used).withBuilder(pool * MB, 0).withCpu(cpu));
+  }
+
+  private static long grantedOf(TargetSlots node, int requests, int mb) {
+    List<Request> queue = new ArrayList<>();
+    for (int i = 0; i < requests; i++) {
+      queue.add(build(mb));
+    }
+    return granted(SlotAllocator.allocate(List.of(node), queue));
+  }
+
+  @Test
+  void twentyRequestsOnATwentyFourCoreNodeKeepItsCpusBusyWhenStepsHoldWhatTheyLearned() {
+    // The workstation: 20000 MB of release memory, 24 cores, a load of 3.5. At the declared 6000 MB
+    // three steps run and 20 cores idle; at what they learned (a 1.2 GiB peak + 25% = 1536 MB)
+    // thirteen run at once, one core or more each.
+    TargetSlots workstation = node(A, "workstation", 20000, 0, IDLE_24);
+    assertEquals(3, grantedOf(workstation, 20, 6000));
+    assertEquals(13, grantedOf(workstation, 20, 1536));
+  }
+
+  @Test
+  void aNodeWhoseCoresAreAllBusyTakesNoMoreWorkWhateverItsMemory() {
+    TargetSlots busy = node(A, "workstation", 20000, 0, BUSY_24);
+    List<Decision> decisions = SlotAllocator.allocate(List.of(busy), List.of(build(1536)));
+    assertFalse(decisions.get(0).granted());
+    assertTrue(decisions.get(0).detail().contains("CPUs are busy (load 24.0 on 24 cores)"),
+        decisions.get(0).detail());
+    assertTrue(SlotAllocator.refusal(busy, build(1536)).contains("CPUs are busy"));
+    assertEquals(0, grantedOf(busy, 20, 1536));
+    // Work that adds no memory (an idle container) still goes there.
+    assertNull(SlotAllocator.releaseRefusal(busy, SlotType.RELEASE, 0, 0));
+  }
+
+  @Test
+  void unknownCpusNeverHoldWorkBack() {
+    assertFalse(SlotAllocator.Cpu.of(null, null).busy());
+    assertFalse(SlotAllocator.Cpu.of(24, null).known());
+    assertEquals(13, grantedOf(node(A, "older-runner", 20000, 0, null), 20, 1536));
+  }
+
+  @Test
+  void theLeastBusyNodeWithMemoryRoomTakesTheWork() {
+    TargetSlots loaded = node(A, "alpha", 20000, 0, new SlotAllocator.Cpu(24, 20));
+    TargetSlots idle = node(B, "beta", 10000, 0, new SlotAllocator.Cpu(24, 2));
+    List<Decision> decisions = SlotAllocator.allocate(List.of(loaded, idle), List.of(build(2000)));
+    assertEquals(B, decisions.get(0).targetId());
+    // Without room on the idle one, the busier one with room takes it.
+    TargetSlots full = node(B, "beta", 10000, 9000, new SlotAllocator.Cpu(24, 2));
+    assertEquals(
+        A, SlotAllocator.allocate(List.of(loaded, full), List.of(build(2000))).get(0).targetId());
+  }
+
+  @Test
+  void theLiveCaseAdmitsTheThreeQueuedImageBuildsOnceStepsHoldWhatTheyLearned() {
+    // 2026-12-15 20:58, the workstation: 20000 MB of release memory, 24 cores at about 3.5.
+    // Declared: qplam 6000 (used 532 MiB), qlana 6000 (used 1.9 GiB), an image build 6000 (used
+    // about 1 GiB): 18000 held, so three 4000-6000 MB builds waited for 2000 MB nobody used.
+    TargetSlots declared =
+        new TargetSlots(A, "workstation", 4, null, null, null, true, false, false)
+            .withRelease(
+                new ReleasePool(20000, 18000).withBuilder(20000 * MB, 6000).withCpu(IDLE_24));
+    List<Request> builds = List.of(image(4000), image(6000), image(6000));
+    assertEquals(0, granted(SlotAllocator.allocate(List.of(declared), builds)));
+    // Learned (peak + 25%, at least 256 MB, rounded up to 64 MB): 832, 2496 and 1344 MB held; the
+    // three builds at their learned 1344 MB each all start.
+    TargetSlots learned =
+        new TargetSlots(A, "workstation", 4, null, null, null, true, false, false)
+            .withRelease(
+                new ReleasePool(20000, 832 + 2496 + 1344)
+                    .withBuilder(20000 * MB, 1344)
+                    .withCpu(IDLE_24));
+    List<Request> learnedBuilds = List.of(image(1344), image(1344), image(1344));
+    assertEquals(3, granted(SlotAllocator.allocate(List.of(learned), learnedBuilds)));
+  }
+
+  @Test
+  void aNodeTakesMoreRequestsAsTheyLearnToHoldLess() {
+    List<Integer> ten = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      ten.add(1536);
+    }
+    assertTrue(SlotAllocator.takesAnotherRequest(20000, IDLE_24, ten, 1536), "11 × 1536 fit");
+    ten.add(1536);
+    ten.add(1536);
+    assertTrue(SlotAllocator.takesAnotherRequest(20000, IDLE_24, ten, 1536), "13 × 1536 fit");
+    ten.add(1536);
+    assertFalse(SlotAllocator.takesAnotherRequest(20000, IDLE_24, ten, 1536), "14 × 1536 do not");
+    assertFalse(SlotAllocator.takesAnotherRequest(20000, BUSY_24, List.of(), 1536), "busy CPUs");
+    assertTrue(SlotAllocator.takesAnotherRequest(2000, IDLE_24, List.of(), 6000), "one always");
+    assertFalse(SlotAllocator.takesAnotherRequest(0, IDLE_24, List.of(), 1), "no pool");
+    // A request that has not run a step is sized by the median of those that did.
+    assertEquals(4000, SlotAllocator.requestEstimate(List.of(128, 0), 128, 4000));
+    assertEquals(1500, SlotAllocator.requestEstimate(List.of(900, 1500, 6000, 128), 128, 4000));
   }
 }

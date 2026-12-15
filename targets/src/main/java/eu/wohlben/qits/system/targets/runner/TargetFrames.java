@@ -61,6 +61,34 @@ public class TargetFrames {
   }
 
   @SuppressWarnings("unchecked")
+  /**
+   * A node's CPUs as an inventory frame carries them ({@code node.cpuCount}, {@code node.cpuLoad1},
+   * qits-3958), each null when absent or not a number. Read from the frame itself, so a protocol
+   * jar older than the runner's fields still sees them; nothing throws.
+   */
+  public record NodeCpu(Integer cores, Double load) {
+    public static final NodeCpu NONE = new NodeCpu(null, null);
+  }
+
+  /** {@link NodeCpu} of an inventory frame. */
+  public NodeCpu cpuOf(String json) {
+    try {
+      Object node = objectMapper.readValue(json, Map.class).get("node");
+      if (!(node instanceof Map<?, ?> facts)) {
+        return NodeCpu.NONE;
+      }
+      Integer cores =
+          facts.get("cpuCount") instanceof Number n && n.intValue() > 0 ? n.intValue() : null;
+      Double load =
+          facts.get("cpuLoad1") instanceof Number n && n.doubleValue() >= 0
+              ? n.doubleValue()
+              : null;
+      return new NodeCpu(cores, load);
+    } catch (Exception unreadable) {
+      return NodeCpu.NONE;
+    }
+  }
+
   public RunnerMessage decode(String json) {
     try {
       return CODEC.decode(objectMapper.readValue(json, Map.class));

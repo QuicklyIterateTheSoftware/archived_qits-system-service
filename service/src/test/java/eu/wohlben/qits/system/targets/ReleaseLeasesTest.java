@@ -51,6 +51,8 @@ class ReleaseLeasesTest {
 
   @Inject WorkVolumes workVolumes;
 
+  @Inject eu.wohlben.qits.system.targets.control.Targets targets;
+
   @Inject ContractBearers bearers;
 
   @TestHTTPResource("/")
@@ -402,28 +404,72 @@ class ReleaseLeasesTest {
   }
 
   /**
-   * qits-3950: a request's priority changes. Its owner asks again for a lease it holds, at the new
-   * priority: the answer is still LEASE_EXISTS, and every live lease of the request moves to that
-   * priority, so its queued work and its growths are re-ranked at once. Another request's are not.
+   * qits-3958: no fixed count of requests per target. Each request is sized by the most its steps
+   * held at once, and one that has run no step yet by the median of those that did; a target takes
+   * another while they fit its release memory and its CPUs are not all busy.
    */
   @Test
-  void askingAgainAtAnotherPriorityMovesTheWholeRequest() {
+  void requestsThatHoldLessLetATargetTakeMoreAndBusyCpusTakeNone() throws Exception {
+    UUID lab = connectedLab();
+    offer(lab, "8000").then().statusCode(200);
+    hold("rel-rr-a").then().statusCode(201);
+    hold("rel-rr-b").then().statusCode(201);
+    // Unknown, each counts as one 4000 MB build: the lab is full.
+    hold("rel-rr-c").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // Their steps learned to hold 1000 MB: 8000 MB runs eight such requests.
+    QuarkusTransaction.requiringNew()
+        .run(() -> WorkVolume.update("peakReleaseMemory = 1000 where workKey like 'rel-rr-%'"));
+    for (String key : List.of("rel-rr-c", "rel-rr-d", "rel-rr-e", "rel-rr-f", "rel-rr-g", "rel-rr-h")) {
+      hold(key).then().statusCode(201);
+    }
+    hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    service("dev-qits-release").delete(VOLUMES + "/rel-rr-a").then().statusCode(202);
+    // Every core busy: no request is taken, though one would fit.
+    assertTrue(targets.recordCpu(lab, 4, 4.0), "busy now");
+    hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    assertTrue(targets.recordCpu(lab, 4, 1.5), "free again");
+    assertFalse(targets.recordCpu(lab, 4, 1.0), "still free");
+    hold("rel-rr-i").then().statusCode(201);
+  }
+
+  /**
+   * qits-3950: a request's priority changes. Its owner re-ranks one live lease of it: every live
+   * lease of the request moves to that priority, so its queued work and its growths are re-ranked
+   * at once. Another request's do not. A lease that ended answers 404 and nothing is made.
+   */
+  @Test
+  void reRankingALeaseMovesTheWholeRequestAndNeverMakesALease() {
     String container = created(release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0"));
     String image = created(release("dev-qits-release", "rel-rr-7-img", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":100"));
     String other = created(release("dev-qits-release", "rel-rr-8-c1", ",\"workKey\":\"rel-rr-8\",\"releaseMemory\":0"));
-    release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0,\"priority\":5")
-        .then()
-        .statusCode(409)
-        .body("code", equalTo("LEASE_EXISTS"));
+    priority("dev-qits-release", container, 5).then().statusCode(200).body("priority", equalTo(5));
     for (String id : List.of(container, image)) {
       assertEquals(5, TargetRows.reload(UUID.fromString(id)).priority, id);
     }
     assertEquals(0, TargetRows.reload(UUID.fromString(other)).priority);
-    // and back down
-    release("dev-qits-release", "rel-rr-7-img", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":100,\"priority\":0")
+    priority("dev-qits-release", image, 0).then().statusCode(200);
+    assertEquals(0, TargetRows.reload(UUID.fromString(container)).priority);
+    // Not the owner's: refused, nothing moves.
+    priority("dev-qits-ci", other, 5).then().statusCode(403);
+    assertEquals(0, TargetRows.reload(UUID.fromString(other)).priority);
+    // A lease that ended: 404, and no lease is made for it.
+    service("dev-qits-release").delete(LEASES + "/" + other).then().statusCode(200);
+    long before = TargetRows.leaseCount();
+    priority("dev-qits-release", other, 5).then().statusCode(404);
+    priority("dev-qits-release", UUID.randomUUID().toString(), 5).then().statusCode(404);
+    assertEquals(before, TargetRows.leaseCount());
+    // A repeated create does not re-rank (only this API does).
+    release("dev-qits-release", "rel-rr-7-c1", ",\"workKey\":\"rel-rr-7\",\"releaseMemory\":0,\"priority\":4")
         .then()
         .statusCode(409);
     assertEquals(0, TargetRows.reload(UUID.fromString(container)).priority);
+  }
+
+  private static Response priority(String clientId, String id, int priority) {
+    return service(clientId)
+        .contentType("application/json")
+        .body("{\"priority\":" + priority + "}")
+        .put(LEASES + "/" + id + "/priority");
   }
 
   private static String created(Response response) {

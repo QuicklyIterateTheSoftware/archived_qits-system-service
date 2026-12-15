@@ -94,6 +94,8 @@ erDiagram
     jsonb capabilities
     uuid causation_id
     string client_id
+    int cpu_count
+    double cpu_load
     instant created_at "not null"
     string credential_volume
     string description
@@ -178,6 +180,7 @@ erDiagram
     string owner_app PK "not null"
     string work_key PK "not null"
     instant created_at "not null"
+    int peak_release_memory "not null"
     instant purge_requested_at
     uuid target_id "not null"
     string volume_name "not null"

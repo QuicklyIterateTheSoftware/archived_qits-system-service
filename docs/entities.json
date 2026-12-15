@@ -243,6 +243,14 @@
           "cardinality" : "single"
         },
         {
+          "operationId" : "setLeasePriority",
+          "method" : "PUT",
+          "path" : "/leases/{id}/priority",
+          "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$LeaseDto",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
           "operationId" : "startLeaseExec",
           "method" : "POST",
           "path" : "/leases/{id}/execs",
@@ -480,6 +488,14 @@
           "operationId" : "resizeLeaseMemory",
           "method" : "PUT",
           "path" : "/leases/{id}/memory",
+          "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$LeaseDto",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "setLeasePriority",
+          "method" : "PUT",
+          "path" : "/leases/{id}/priority",
           "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$LeaseDto",
           "kind" : "returns",
           "cardinality" : "single"
@@ -891,6 +907,14 @@
           "method" : "POST",
           "path" : "/targets/{id}/registration-token",
           "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$Login",
+          "kind" : "returns",
+          "cardinality" : "single"
+        },
+        {
+          "operationId" : "setLeasePriority",
+          "method" : "PUT",
+          "path" : "/leases/{id}/priority",
+          "dto" : "eu.wohlben.qits.system.targets.api.TargetViews$LeaseDto",
           "kind" : "returns",
           "cardinality" : "single"
         },

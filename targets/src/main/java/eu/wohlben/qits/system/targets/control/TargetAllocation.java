@@ -349,7 +349,7 @@ public class TargetAllocation {
    * start, as a target admits only as many requests as it runs at once ({@link
    * #volumeTargetInTransaction}). A run that runs, one with a live lease, keeps on its volume's
    * target what its next step may need: the most one of its leases held there so far ({@link
-   * WorkVolume#peakReleaseMemory}), at least {@code release.image-build-memory}, less what it holds
+   * WorkVolume#peakReleaseMemory}; qits-3958: no fixed floor), less what it holds
    * there now. {@code oldest} is, per target, the start of the oldest run that runs there: the key
    * of the preparer's growths, whose commands are every run's checkouts.
    */
@@ -450,12 +450,12 @@ public class TargetAllocation {
         held.merge(run, poolHoldOf(lease), Integer::sum);
       }
     }
-    int floor = Math.max(0, config.release().imageBuildMemory());
     List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
     Map<UUID, SlotAllocator.RunKeep> oldest = new HashMap<>();
     for (String run : running) {
       WorkVolume volume = volumes.get(run);
-      int keep = Math.max(0, Math.max(volume.peakReleaseMemory, floor) - held.getOrDefault(run, 0));
+      // qits-3958: what it used at most, never a fixed floor: steps hold what they learned.
+      int keep = Math.max(0, volume.peakReleaseMemory - held.getOrDefault(run, 0));
       SlotAllocator.RunKeep entry =
           new SlotAllocator.RunKeep(
               volume.targetId, run, volume.createdAt, keep, priorities.getOrDefault(run, 0));
@@ -506,7 +506,7 @@ public class TargetAllocation {
                       capacityOf(target, reserve),
                       committed.getOrDefault(target.id, 0L),
                       lastCharges.get(target.id),
-                      Memory.builderOf(target.builderMemoryBytes)))
+                      builderChargeOf(target)))
               .withBuilder(
                   new SlotAllocator.Builder(
                       target.builderConcurrentBuilds, building.getOrDefault(target.id, 0)))
@@ -514,7 +514,8 @@ public class TargetAllocation {
                   SlotAllocator.ReleasePool.of(
                           target.maxReleaseMemory, release.getOrDefault(target.id, 0))
                       .withBuilder(
-                          target.builderMemoryBytes, imageBuilding.getOrDefault(target.id, 0))));
+                          target.builderMemoryBytes, imageBuilding.getOrDefault(target.id, 0))
+                      .withCpu(SlotAllocator.Cpu.of(target.cpuCount, target.cpuLoad))));
     }
     return slots;
   }
@@ -716,6 +717,17 @@ public class TargetAllocation {
   }
 
   /**
+   * What {@code target}'s builder is charged to its other leases' memory (qits-2503, qits-3957):
+   * its reported cap less the release memory it offers. The runner runs the builder under that
+   * release memory ({@code Ack.builderMemory}): it is one budget, already held back from the
+   * capacity ({@link #capacityOf}) and charged by the MB to each image build, so charging it again
+   * would count it twice. A builder beyond it — a target that offers none — is charged as before.
+   */
+  static long builderChargeOf(Target target) {
+    return Math.max(0L, Memory.builderOf(target.builderMemoryBytes) - target.releaseMemoryBytes());
+  }
+
+  /**
    * {@code target}'s capacity before its release memory is held back (qits-3371): what the release
    * memory an operator sets may not exceed. Null when it reported no memory.
    */
@@ -843,20 +855,32 @@ public class TargetAllocation {
    */
   UUID volumeTargetInTransaction() {
     List<Target> rows = Target.<Target>listAll();
+    Map<UUID, List<WorkVolume>> volumes = provisionedVolumesInTransaction();
+    int idle = poolHoldAt(0);
+    List<Integer> peaks = new ArrayList<>();
+    volumes.values().forEach(on -> on.forEach(v -> peaks.add(v.peakReleaseMemory)));
+    int estimate =
+        SlotAllocator.requestEstimate(peaks, idle, config.release().imageBuildMemory());
+    // qits-3958: a target that has no room for one more request is bounded at what it holds; the
+    // others are not bounded.
+    Map<UUID, Integer> provisioned = new HashMap<>();
     Map<UUID, Integer> concurrency = new HashMap<>();
     for (Target row : rows) {
-      concurrency.put(
-          row.id,
-          SlotAllocator.releaseConcurrency(
-              row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
-              row.builderConcurrentBuilds,
-              config.release().imageBuildMemory()));
+      List<Integer> held = new ArrayList<>();
+      for (WorkVolume volume : volumes.getOrDefault(row.id, List.of())) {
+        held.add(volume.peakReleaseMemory > idle ? volume.peakReleaseMemory : estimate);
+      }
+      provisioned.put(row.id, held.size());
+      if (!SlotAllocator.takesAnotherRequest(
+          row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
+          SlotAllocator.Cpu.of(row.cpuCount, row.cpuLoad),
+          held,
+          estimate)) {
+        concurrency.put(row.id, held.size());
+      }
     }
     return SlotAllocator.volumeTarget(
-        slotsInTransaction(rows),
-        pendingReleaseInTransaction(),
-        provisionedInTransaction(),
-        concurrency);
+        slotsInTransaction(rows), pendingReleaseInTransaction(), provisioned, concurrency);
   }
 
   /**
@@ -868,6 +892,13 @@ public class TargetAllocation {
    * never counts, so no such volume holds a target's place for ever.
    */
   Map<UUID, Integer> provisionedInTransaction() {
+    Map<UUID, Integer> provisioned = new HashMap<>();
+    provisionedVolumesInTransaction().forEach((target, on) -> provisioned.put(target, on.size()));
+    return provisioned;
+  }
+
+  /** {@link #provisionedInTransaction()}'s volumes, by target. */
+  Map<UUID, List<WorkVolume>> provisionedVolumesInTransaction() {
     Set<String> live = new java.util.HashSet<>();
     Set<String> ever = new java.util.HashSet<>();
     Set<LeaseState> running = java.util.EnumSet.of(LeaseState.QUEUED);
@@ -887,7 +918,7 @@ public class TargetAllocation {
         live.add(key);
       }
     }
-    Map<UUID, Integer> provisioned = new HashMap<>();
+    Map<UUID, List<WorkVolume>> provisioned = new HashMap<>();
     for (WorkVolume volume : WorkVolume.<WorkVolume>list("purgeRequestedAt is null")) {
       if (volume.workKey == null || !volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
         continue;
@@ -898,7 +929,7 @@ public class TargetAllocation {
               && volume.createdAt != null
               && volume.createdAt.isAfter(Instant.now().minus(config.release().provisionGrace()));
       if (live.contains(key) || fresh) {
-        provisioned.merge(volume.targetId, 1, Integer::sum);
+        provisioned.computeIfAbsent(volume.targetId, t -> new ArrayList<>()).add(volume);
       }
     }
     return provisioned;
@@ -1059,7 +1090,7 @@ public class TargetAllocation {
     }
     return SlotAllocator.slotsByMemory(
         capacity,
-        Memory.builderOf(target.builderMemoryBytes),
+        builderChargeOf(target),
         target.reservations(),
         target.maximums(),
         pricesInTransaction(target.id));

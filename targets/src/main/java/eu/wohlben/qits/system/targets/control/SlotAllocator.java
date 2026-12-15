@@ -58,9 +58,12 @@ import java.util.UUID;
  *
  * <p><b>The builder is charged on a target that takes CI</b> (qits-2503). An image build a CI lease
  * sends to the target's shared buildkitd runs in the builder's cgroup, outside the lease's own
- * {@code limits.memory}, and the runner caps that builder at {@code BUILDER_CONCURRENT_BUILDS × 8
- * GiB} and reports the cap as {@code builder_memory_bytes} ({@code B}, 0 when unreported — an older
- * runner). It is charged once per target, and only when the target takes CI: {@code r[CI] > 0}, or
+ * {@code limits.memory}, and the runner caps that builder and reports the cap as {@code
+ * builder_memory_bytes} ({@code B}, 0 when unreported — an older runner). Since qits-3957 the cap
+ * is the target's release memory {@code P}, which qits-system names in the {@code Ack} ({@code
+ * builderMemory}): one budget, already held back from {@code C} and charged by the MB to each image
+ * build, so only {@code max(0, B − P)} is charged here ({@code TargetAllocation.builderChargeOf});
+ * on a target that offers none, {@code B} is the runner's own {@code 8 GiB} builder. It is charged once per target, and only when the target takes CI: {@code r[CI] > 0}, or
  * {@code n[CI] > 0}, or the candidate is a CI lease. A workspace-, desk- or agent-only target never starts
  * the builder and is not charged it.
  *
@@ -200,7 +203,8 @@ public final class SlotAllocator {
    * and the MB its occupying IMAGE_BUILD leases take. Every IMAGE_BUILD lease's build runs in that
    * one builder's cgroup, so the pool alone let six 4000 MB builds into an 8 GiB builder.
    */
-  public record ReleasePool(int total, int used, int builder, int building, int reserved) {
+  public record ReleasePool(
+      int total, int used, int builder, int building, int reserved, Cpu cpu) {
 
     /** No release memory offered. */
     public static final ReleasePool NONE = new ReleasePool(0, 0);
@@ -211,6 +215,25 @@ public final class SlotAllocator {
       builder = Math.max(0, builder);
       building = Math.max(0, building);
       reserved = Math.max(0, reserved);
+      cpu = cpu == null ? Cpu.UNKNOWN : cpu;
+    }
+
+    /** A pool on a target whose CPUs are not known. */
+    public ReleasePool(int total, int used, int builder, int building, int reserved) {
+      this(total, used, builder, building, reserved, Cpu.UNKNOWN);
+    }
+
+    /** The same pool on a target with {@code cpu} (qits-3958). */
+    public ReleasePool withCpu(Cpu cpu) {
+      return new ReleasePool(total, used, builder, building, reserved, cpu);
+    }
+
+    /**
+     * Whether a lease that holds {@code hold} more MB is held back by the target's CPUs
+     * (qits-3958): they are busy, and it would add work.
+     */
+    public boolean cpuBusy(int hold) {
+      return hold > 0 && cpu.busy();
     }
 
     /** A pool with nothing held back for asks before this one. */
@@ -233,11 +256,14 @@ public final class SlotAllocator {
      * from an older runner, is unknown) and {@code building} the MB its IMAGE_BUILD leases take.
      */
     public ReleasePool withBuilder(Long builderBytes, int building) {
-      int mb =
-          builderBytes == null || builderBytes <= 0
-              ? 0
-              : (int) Math.min(Integer.MAX_VALUE, builderBytes / (1024L * 1024L));
-      return new ReleasePool(total, used, mb, building, reserved);
+      return new ReleasePool(total, used, builderMb(builderBytes), building, reserved, cpu);
+    }
+
+    /** {@code builder_memory_bytes} as the row holds it, in MB; null (an older runner) is 0. */
+    public static int builderMb(Long builderBytes) {
+      return builderBytes == null || builderBytes <= 0
+          ? 0
+          : (int) Math.min(Integer.MAX_VALUE, builderBytes / (1024L * 1024L));
     }
 
     /** Whether the builder is known, and so holds IMAGE_BUILD leases. */
@@ -289,7 +315,7 @@ public final class SlotAllocator {
 
     /** The same pool with {@code mb} more held back for an ask that waits (qits-3950). */
     ReleasePool reserving(int mb) {
-      return new ReleasePool(total, used, builder, building, reserved + Math.max(0, mb));
+      return new ReleasePool(total, used, builder, building, reserved + Math.max(0, mb), cpu);
     }
 
     ReleasePool plus(int held) {
@@ -306,7 +332,47 @@ public final class SlotAllocator {
           used + Math.max(0, held),
           builder,
           this.building + Math.max(0, building),
-          reserved);
+          reserved,
+          cpu);
+    }
+  }
+
+  /**
+   * A target's CPUs as its runner last reported them (qits-3958): {@code cores} online and {@code
+   * load}, the 1-minute load average; 0 cores or a load below 0 is not known. Release work never
+   * waits for an unknown figure.
+   *
+   * <p>A node takes release work while memory allows (each step held at what it learned it needs)
+   * and is held back only when its CPUs are busy: a load of at least one per core. So idle cores
+   * take more work, and work queues when they are all busy. No other per-node figure bounds it.
+   */
+  public record Cpu(int cores, double load) {
+
+    /** CPUs not reported (a runner before qits-3958). */
+    public static final Cpu UNKNOWN = new Cpu(0, -1);
+
+    /** {@code cores} and {@code load} as the row holds them: null is unknown. */
+    public static Cpu of(Integer cores, Double load) {
+      return cores == null || load == null || cores <= 0 || load < 0 || load.isNaN()
+          ? UNKNOWN
+          : new Cpu(cores, load);
+    }
+
+    public boolean known() {
+      return cores > 0 && load >= 0;
+    }
+
+    /** Every core busy: a load of at least one per core. */
+    public boolean busy() {
+      return known() && load >= cores;
+    }
+
+    /** The share of the cores not busy, in tenths (0–10); 10 when not known. */
+    int idleTenths() {
+      if (!known()) {
+        return 10;
+      }
+      return (int) Math.max(0, Math.min(10, Math.floor((cores - load) * 10 / cores)));
     }
   }
 
@@ -1030,11 +1096,16 @@ public final class SlotAllocator {
     boolean offered = false;
     boolean poolShort = false;
     boolean builderShort = false;
+    TargetSlots cpuShort = null;
     for (TargetSlots target : candidates) {
       if (!target.available() || !target.release().offered()) {
         continue;
       }
       offered = true;
+      if (target.release().cpuBusy(hold) && hold <= target.release().open()) {
+        cpuShort = target;
+        continue;
+      }
       if (hold > target.release().open()) {
         poolShort = true;
         continue;
@@ -1054,6 +1125,8 @@ public final class SlotAllocator {
     String detail;
     if (!offered) {
       detail = NO_RELEASE_TARGET;
+    } else if (cpuShort != null && !poolShort && !builderShort) {
+      detail = cpuBusy(cpuShort);
     } else if (poolShort) {
       detail = "no target has " + hold + " MB of release memory free";
     } else {
@@ -1070,6 +1143,13 @@ public final class SlotAllocator {
    * biggest first. More MB open, then the name, break a tie.
    */
   private static boolean morePoolFree(TargetSlots a, long aPending, TargetSlots b, long bPending) {
+    // qits-3958: the target whose CPUs are least busy first, by tenths, so close loads rank by
+    // memory.
+    int idleA = a.release().cpu().idleTenths();
+    int idleB = b.release().cpu().idleTenths();
+    if (idleA != idleB) {
+      return idleA > idleB;
+    }
     long freeA = a.release().open() - aPending;
     long freeB = b.release().open() - bPending;
     long totalA = Math.max(1, a.release().total());
@@ -1137,16 +1217,51 @@ public final class SlotAllocator {
   /**
    * How many release requests {@code target} runs at once (qits-3950), so how many it is given
    * ahead: its release memory in requests of {@code requestMb} (a request's build,
-   * {@code release.image-build-memory}), bounded by its builder's width when it reports one (every
-   * request's image builds go through that one builder). At least 1 while it offers any.
+   * {@code release.image-build-memory}), bounded by what its builder holds of them when it reports
+   * its memory, {@code builderMb} (every request's image builds go through that one builder; 0 is
+   * unknown). The same figure {@link ReleasePool#builderFits} admits builds by (qits-3957), not the
+   * CI gate's width, which counts 8 GiB builds. At least 1 while it offers any.
+   *
+   * <p>Since qits-3958 placement does not use it: {@link #takesAnotherRequest} sizes each request
+   * by what it learned to hold. It is what that gives when every request holds {@code requestMb}
+   * and the builder bounds them, which the replay tests use.
    */
-  public static int releaseConcurrency(int poolMb, Integer builderWidth, int requestMb) {
+  public static int releaseConcurrency(int poolMb, int builderMb, int requestMb) {
     if (poolMb <= 0) {
       return 0;
     }
     int byMemory = requestMb <= 0 ? Integer.MAX_VALUE : poolMb / requestMb;
-    int bound = builderWidth == null || builderWidth <= 0 ? byMemory : Math.min(byMemory, builderWidth);
-    return Math.max(1, bound);
+    int byBuilder =
+        builderMb <= 0 || requestMb <= 0 ? Integer.MAX_VALUE : builderMb / requestMb;
+    return Math.max(1, Math.min(byMemory, byBuilder));
+  }
+
+  /**
+   * Whether a target takes one more release request (qits-3958): it offers release memory, its CPUs
+   * are not busy ({@link Cpu#busy}), and the requests it holds, each at {@code held} MB, and one more
+   * at {@code estimate} MB fit its {@code poolMb}. A target that holds none takes one whatever its
+   * size. No fixed count: as steps learn to hold less, a target runs more requests.
+   */
+  public static boolean takesAnotherRequest(
+      int poolMb, Cpu cpu, List<Integer> held, int estimate) {
+    if (poolMb <= 0 || cpu != null && cpu.busy()) {
+      return false;
+    }
+    long sum = Math.max(0, estimate);
+    for (int mb : held) {
+      sum += Math.max(0, mb);
+    }
+    return held.isEmpty() || sum <= poolMb;
+  }
+
+  /**
+   * What a release request that has not run a step yet is expected to hold (qits-3958): the median
+   * of the {@code peaks} of the requests that did (each above {@code idle}, the idle container's
+   * hold), so the estate's own figures size it; {@code fallback} when none did.
+   */
+  public static int requestEstimate(List<Integer> peaks, int idle, int fallback) {
+    List<Integer> known = peaks.stream().filter(p -> p > idle).sorted().toList();
+    return known.isEmpty() ? Math.max(0, fallback) : known.get(known.size() / 2);
   }
 
   /** The detail of a RELEASE lease when no available target offers release memory (qits-3371). */
@@ -1186,6 +1301,9 @@ public final class SlotAllocator {
           + hold
           + " MB this lease holds: it never fits there";
     }
+    if (target.release().cpuBusy(hold)) {
+      return cpuBusy(target);
+    }
     if (hold > target.release().free()) {
       return "target "
           + target.name()
@@ -1212,6 +1330,18 @@ public final class SlotAllocator {
       return builderShort(target, units);
     }
     return null;
+  }
+
+  /** The detail of a release ask held back by its target's busy CPUs (qits-3958). */
+  static String cpuBusy(TargetSlots target) {
+    Cpu cpu = target.release().cpu();
+    return "target "
+        + target.name()
+        + "'s CPUs are busy (load "
+        + String.format(java.util.Locale.ROOT, "%.1f", cpu.load())
+        + " on "
+        + cpu.cores()
+        + " cores); this waits for one to be free";
   }
 
   /** The detail of an IMAGE_BUILD lease its target's builder cannot take now (qits-3886). */
