@@ -123,10 +123,15 @@ public class LeaseController {
       @Schema(
               description =
                   "The repository a RELEASE lease is for (qits-3545): {projectId, name}. Refused on"
-                      + " any other type, and unless projectId is the lease's own (403"
-                      + " REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's"
+                      + " any other type but IMAGE_BUILD, and unless projectId is the lease's own"
+                      + " (403 REPOSITORY_NOT_IN_PROJECT). The runner then mounts that repository's"
                       + " objects from the node git mirror into the lease, read-only, at"
-                      + " /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds it")
+                      + " /qits-node-git/<projectId>/<name>.git/objects, when the mirror holds it."
+                      + " On an IMAGE_BUILD lease (qits-3952) it builds from the git host: the"
+                      + " spec env names QITS_IMAGE_BUILD_GIT_URL, QITS_IMAGE_BUILD_GIT_SHA and"
+                      + " QITS_IMAGE_BUILD_GIT_TOKEN, imageBuild names no worktree or outputDir,"
+                      + " and the work volume does not pin it: it goes to any release target with"
+                      + " builder room and release memory")
           RepositoryRequest repository,
       @Schema(
               description =
