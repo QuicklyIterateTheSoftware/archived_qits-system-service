@@ -3514,6 +3514,33 @@
       ]
     },
     {
+      "name": "a target reporting its usage",
+      "slug": "a-target-reporting-its-usage",
+      "params": {
+        "targetId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getTargetsUsage",
+          "method": "GET",
+          "path": "/system/api/targets/usage",
+          "status": 200,
+          "file": "a-target-reporting-its-usage/getTargetsUsage.json",
+          "frozen": {
+            "ids": [
+              "$.targets[*].id"
+            ],
+            "instants": [
+              "$.targets[*].sampledAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a target sized by its memory",
       "slug": "a-target-sized-by-its-memory",
       "params": {

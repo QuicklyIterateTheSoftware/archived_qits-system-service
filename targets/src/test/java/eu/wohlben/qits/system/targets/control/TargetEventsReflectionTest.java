@@ -15,6 +15,7 @@ import eu.wohlben.qits.system.targets.events.TargetExecChanged;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
 import eu.wohlben.qits.system.targets.events.TargetLoginChanged;
 import eu.wohlben.qits.system.targets.events.TargetOomKilled;
+import eu.wohlben.qits.system.targets.events.TargetUsageChanged;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.lang.reflect.Method;
 import java.util.Set;
@@ -52,6 +53,7 @@ class TargetEventsReflectionTest {
             TargetConnectionChanged.class,
             TargetOomKilled.class,
             TargetDeleted.class,
+            TargetUsageChanged.class,
             EventEnvelope.class,
             EventFrame.class,
             SoftwareReleasePayload.class),

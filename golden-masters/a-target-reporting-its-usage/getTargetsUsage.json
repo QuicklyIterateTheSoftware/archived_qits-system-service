@@ -1,0 +1,34 @@
+{
+  "targets": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "lab",
+      "online": true,
+      "connectionState": "CONNECTED",
+      "quarantined": false,
+      "cpu": {
+        "busyPercent": 42.5,
+        "cores": 16
+      },
+      "memory": {
+        "usedBytes": 12884901888,
+        "totalBytes": 34359738368
+      },
+      "storage": {
+        "usedBytes": 214748364800,
+        "totalBytes": 549755813888
+      },
+      "releaseMemory": {
+        "total": 8000,
+        "used": 4000,
+        "free": 4000
+      },
+      "leases": {
+        "running": 1,
+        "queued": 0
+      },
+      "sampledAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "unplacedQueued": 1
+}

@@ -5,6 +5,7 @@ import eu.wohlben.qits.runner.protocol.Heartbeat;
 import eu.wohlben.qits.runner.protocol.Hello;
 import eu.wohlben.qits.runner.protocol.RunnerMessage;
 import eu.wohlben.qits.runner.protocol.RunnerWire;
+import eu.wohlben.qits.system.targets.control.TargetUsages;
 import eu.wohlben.qits.system.targets.control.Targets;
 import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.systemrunner.protocol.DockerResult;
@@ -13,6 +14,7 @@ import eu.wohlben.qits.systemrunner.protocol.ExecResult;
 import eu.wohlben.qits.systemrunner.protocol.HealthChecked;
 import eu.wohlben.qits.systemrunner.protocol.Inventory;
 import eu.wohlben.qits.systemrunner.protocol.LoginState;
+import eu.wohlben.qits.systemrunner.protocol.NodeUsage;
 import eu.wohlben.qits.systemrunner.protocol.SignInProgress;
 import eu.wohlben.qits.systemrunner.protocol.SystemRunnerProtocol;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -78,6 +80,8 @@ public class TargetRunnerSocket {
 
   @Inject Targets targets;
 
+  @Inject TargetUsages usages;
+
   @Inject SecurityIdentity identity;
 
   /** The largest message this endpoint takes; unset is Vert.x's default, 256 KiB (qits-3566). */
@@ -136,6 +140,7 @@ public class TargetRunnerSocket {
       case DockerResult result -> registry.onDockerResult(session, result);
       case ExecResult result -> registry.onExecResult(session, result);
       case ExecExited exited -> registry.onExecExited(session, exited);
+      case NodeUsage usage -> usages.record(session.targetId(), session.targetName(), usage);
       default ->
           LOG.debugf(
               "Target %s sent a host frame %s; ignored",

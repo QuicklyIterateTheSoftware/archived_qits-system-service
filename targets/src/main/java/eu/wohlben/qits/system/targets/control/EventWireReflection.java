@@ -9,6 +9,7 @@ import eu.wohlben.qits.system.targets.events.TargetExecChanged;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
 import eu.wohlben.qits.system.targets.events.TargetLoginChanged;
 import eu.wohlben.qits.system.targets.events.TargetOomKilled;
+import eu.wohlben.qits.system.targets.events.TargetUsageChanged;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -45,6 +46,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *
  * <p><b>{@link TargetDeleted} (qits-2022) likewise</b>, in the commit that added it.
  *
+ * <p><b>{@link TargetUsageChanged} (qits-3963) likewise</b>, in the commit that added it.
+ *
  * <p><b>And the mix-in by name.</b> {@code CanonicalJson$QitsEventMixin} keeps {@code QitsEvent}'s
  * declared methods — {@code eventId} above all — out of a payload, and Jackson finds its {@code
  * @JsonIgnore}s by reflection. Left out, nothing crashes: {@code eventId} simply appears in every
@@ -58,6 +61,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
       TargetConnectionChanged.class,
       TargetOomKilled.class,
       TargetDeleted.class,
+      TargetUsageChanged.class,
       EventEnvelope.class,
       EventFrame.class,
       SoftwareReleasePayload.class

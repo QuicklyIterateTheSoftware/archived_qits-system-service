@@ -476,6 +476,11 @@ class ConsumerPactVerificationTest {
     return states.params(ProviderStates.A_TARGET_WITH_A_RELEASE_LEASE);
   }
 
+  @State(ProviderStates.A_TARGET_REPORTING_ITS_USAGE)
+  Map<String, String> aTargetReportingItsUsage() {
+    return states.params(ProviderStates.A_TARGET_REPORTING_ITS_USAGE);
+  }
+
   @State(ProviderStates.A_TARGET_WITH_LITTLE_MEMORY)
   Map<String, String> aTargetWithLittleMemory() {
     return states.params(ProviderStates.A_TARGET_WITH_LITTLE_MEMORY);
