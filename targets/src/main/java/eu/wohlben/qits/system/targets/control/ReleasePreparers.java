@@ -26,9 +26,10 @@ import org.jboss.logging.Logger;
  *
  * <p>The owner (the application that holds RELEASE) puts one spec ({@link #put}); this keeps, for
  * every target whose {@code max_release_memory} is above 0, one RELEASE lease with role PREPARER:
- * owner ref {@code preparer-<target id>}, pinned there, 0 MB of release memory (it takes none of
- * the pool), and the fixed limit {@code qits.system.targets.release.preparer-memory} (6144m) charged
- * to the target's memory like any 0 MB RELEASE lease. Its runner restarts it when it dies ({@code
+ * owner ref {@code preparer-<target id>}, pinned there, 0 MB of release memory asked, and the fixed
+ * limit {@code qits.system.targets.release.preparer-memory} (6144m), which it holds of the target's
+ * release memory like any lease's limit (qits-3950). On a target that offers less than that it never
+ * fits: it waits QUEUED, its detail says so, and the target's release memory is what to raise. Its runner restarts it when it dies ({@code
  * --restart unless-stopped}) and makes it again after a runner or target restart, since the lease
  * stays in the estate. The absent deadline never fails it.
  *

@@ -111,8 +111,10 @@ public class LeaseController {
               description =
                   "The MB of release memory a RELEASE lease takes (qits-3371); required on one,"
                       + " refused on any other type. Its container's memory limit becomes this many"
-                      + " MB. 0 is a checkout or dependency step: it takes no release memory and runs"
-                      + " under the fixed qits.system.targets.release.checkout-memory limit. On an"
+                      + " MB. 0 is a checkout or dependency step: it runs under the fixed"
+                      + " qits.system.targets.release.checkout-memory limit and holds that much of"
+                      + " the target's release memory (qits-3950: a lease holds the larger of its MB"
+                      + " and its limit). On an"
                       + " IMAGE_BUILD lease (qits-3886) it is what the build takes of the target's"
                       + " shared builder as well: absent or 0 is"
                       + " qits.system.targets.release.image-build-memory (4000), and the lease waits"

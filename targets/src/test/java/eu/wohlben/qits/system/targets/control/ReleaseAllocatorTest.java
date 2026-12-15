@@ -165,19 +165,163 @@ class ReleaseAllocatorTest {
   }
 
   @Test
-  void aCheckoutTakesNothingFromThePoolButItsLimitFromTheMemory() {
+  void aCheckoutHoldsItsLimitInThePoolAndNothingOfTheMemory() {
+    // qits-3950: a 0 MB lease holds its 1g limit of the pool, and none of the memory beside it.
     TargetSlots poolFull =
         target(A, "alpha", 4, 8000, 8000).withMemory(new Memory(6 * GIB, 0, null));
-    assertNull(SlotAllocator.refusal(poolFull, checkout(GIB)), "a full pool holds no checkout back");
-    TargetSlots after = poolFull.plus(checkout(GIB));
-    assertEquals(8000, after.release().used(), "the pool is untouched");
-    assertEquals(GIB, after.memory().committedBytes(), "its fixed limit is charged to M");
+    assertEquals(
+        "target alpha has 0 of 8000 MB of release memory free, not 1024",
+        SlotAllocator.refusal(poolFull, checkout(GIB)));
 
     TargetSlots memoryFull =
         target(A, "alpha", 4, 8000, 0).withMemory(new Memory(6 * GIB, 6 * GIB, null));
+    assertNull(SlotAllocator.refusal(memoryFull, checkout(GIB)), "the memory beside is not asked");
+    TargetSlots after = memoryFull.plus(checkout(GIB));
+    assertEquals(1024, after.release().used(), "its limit is held in the pool");
+    assertEquals(6 * GIB, after.memory().committedBytes(), "and is not charged to M");
+  }
+
+  @Test
+  void aLeaseHoldsTheLargerOfItsMegabytesAndItsLimit() {
+    assertEquals(1024, ReleasePool.hold(0, GIB), "a request container at 0 MB");
+    assertEquals(6144, ReleasePool.hold(0, 6144 * MB), "the preparer");
+    assertEquals(3000, ReleasePool.hold(3000, 3000 * MB), "a container grown to 3000 MB");
+    assertEquals(4000, ReleasePool.hold(4000, GIB), "an image build under the checkout limit");
+    assertEquals(1, ReleasePool.hold(0, 1), "a part of a MB is a whole one");
+    assertEquals(0, ReleasePool.hold(0, 0));
+  }
+
+  @Test
+  void aLeaseThatHoldsMoreThanThePoolOffersSaysItNeverFits() {
+    // qits-laptop offers 6000 MB; the preparer's fixed limit is 6144m.
+    Request preparer = Request.release(UUID.randomUUID(), 0, T0, A, 6144 * MB, 0);
+    TargetSlots laptop = target(A, "qits-laptop", 0, 6000, 0);
     assertEquals(
-        "target alpha has no memory for a 1g RELEASE lease",
-        SlotAllocator.refusal(memoryFull, checkout(GIB)));
+        "target qits-laptop offers 6000 MB of release memory, less than the 6144 MB this lease"
+            + " holds: it never fits there",
+        SlotAllocator.refusal(laptop, preparer));
+  }
+
+  // --- the incident of 2026-12-15 (qits-3950) ----------------------------------------------------
+
+  private static final UUID WORKSTATION = UUID.fromString("00000000-0000-0000-0000-000000000001");
+  private static final UUID LAPTOP = UUID.fromString("00000000-0000-0000-0000-000000000002");
+  private static final UUID WS_PROOF = UUID.fromString("00000000-0000-0000-0000-000000000003");
+
+  /** The three release targets as they were: 24000, 6000 and 12000 MB offered, nothing held. */
+  private static List<TargetSlots> incidentTargets() {
+    return List.of(
+        target(WORKSTATION, "workstation", 3, 24000, 0)
+            .withMemory(new Memory(22 * GIB, 0, null)),
+        target(LAPTOP, "qits-laptop", 0, 6000, 0).withMemory(new Memory(4 * GIB, 0, null)),
+        target(WS_PROOF, "ws-proof", 5, 12000, 0).withMemory(new Memory(14 * GIB, 0, null)));
+  }
+
+  private static Request preparer(UUID target) {
+    return Request.release(UUID.randomUUID(), 10, T0, target, 6144 * MB, 0);
+  }
+
+  @Test
+  void requestContainersSpreadByWhatThePoolsReallyHaveFree() {
+    Request workstationPreparer = preparer(WORKSTATION);
+    Request laptopPreparer = preparer(LAPTOP);
+    Request wsProofPreparer = preparer(WS_PROOF);
+    List<Request> queue = new ArrayList<>();
+    queue.add(workstationPreparer);
+    queue.add(laptopPreparer);
+    queue.add(wsProofPreparer);
+    for (int i = 0; i < 22; i++) {
+      queue.add(checkout(GIB));
+    }
+    Map<UUID, Decision> decisions = new java.util.HashMap<>();
+    for (Decision decision : SlotAllocator.allocate(incidentTargets(), queue)) {
+      decisions.put(decision.leaseId(), decision);
+    }
+
+    assertTrue(decisions.get(workstationPreparer.leaseId()).granted(), "the workstation's runs");
+    assertEquals(
+        "target qits-laptop offers 6000 MB of release memory, less than the 6144 MB this lease"
+            + " holds: it never fits there",
+        decisions.get(laptopPreparer.leaseId()).detail());
+    assertTrue(decisions.get(wsProofPreparer.leaseId()).granted(), "ws-proof's preparer runs");
+
+    Map<UUID, Integer> containers = new java.util.HashMap<>();
+    for (Request container : queue.subList(3, queue.size())) {
+      Decision decision = decisions.get(container.leaseId());
+      assertTrue(decision.granted(), "every container fits somewhere: " + decision.detail());
+      containers.merge(decision.targetId(), 1, Integer::sum);
+    }
+    assertTrue(containers.getOrDefault(LAPTOP, 0) > 0, "qits-laptop takes some: " + containers);
+    assertTrue(containers.getOrDefault(WS_PROOF, 0) > 0, "ws-proof takes some: " + containers);
+    assertTrue(containers.get(WORKSTATION) < 22, "not all on the workstation: " + containers);
+
+    // Every pool ends within one container of the others, as the most-free rule spreads them.
+    int workstationFree = 24000 - 6144 - containers.get(WORKSTATION) * 1024;
+    int laptopFree = 6000 - containers.get(LAPTOP) * 1024;
+    int wsProofFree = 12000 - 6144 - containers.get(WS_PROOF) * 1024;
+    int most = Math.max(workstationFree, Math.max(laptopFree, wsProofFree));
+    int least = Math.min(workstationFree, Math.min(laptopFree, wsProofFree));
+    assertTrue(most - least <= 1024, "free " + workstationFree + "/" + laptopFree + "/" + wsProofFree);
+  }
+
+  @Test
+  void requestVolumesSpreadByWhatThePoolsReallyHaveFree() {
+    // The volume goes where the most is free once the leases' limits are held, not the biggest offer.
+    TargetSlots workstation = target(WORKSTATION, "workstation", 3, 24000, 6144 + 17 * 1024);
+    TargetSlots laptop = target(LAPTOP, "qits-laptop", 0, 6000, 0);
+    TargetSlots wsProof = target(WS_PROOF, "ws-proof", 5, 12000, 6144);
+    assertEquals(LAPTOP, SlotAllocator.volumeTarget(List.of(workstation, laptop, wsProof)));
+    // What is bound for a pool but not held yet ranks it lower: a request opened, no lease yet.
+    assertEquals(
+        B,
+        SlotAllocator.volumeTarget(
+            List.of(target(A, "alpha", 4, 8000, 0), target(B, "beta", 4, 8000, 0)),
+            Map.of(A, 1024L)));
+    assertEquals(
+        A,
+        SlotAllocator.volumeTarget(
+            List.of(target(A, "alpha", 4, 8000, 0), target(B, "beta", 4, 8000, 0)), Map.of()),
+        "a tie goes by the name");
+  }
+
+  @Test
+  void aSixGigabytePreparerIsGrantedWhenThePoolHasRoomForIt() {
+    // The workstation's preparer waited behind 22 containers that the pool never counted.
+    TargetSlots room =
+        target(WORKSTATION, "workstation", 3, 24000, 10 * 1024)
+            .withMemory(new Memory(22 * GIB, 22 * GIB, null));
+    assertNull(SlotAllocator.refusal(room, preparer(WORKSTATION)), "the memory beside is full");
+    TargetSlots full = target(WORKSTATION, "workstation", 3, 24000, 20 * 1024);
+    assertEquals(
+        "target workstation has 3520 of 24000 MB of release memory free, not 6144",
+        SlotAllocator.refusal(full, preparer(WORKSTATION)));
+  }
+
+  @Test
+  void aZeroMegabyteLeaseNeverTakesMemoryOutsideThePool() {
+    TargetSlots workstation = incidentTargets().get(0);
+    TargetSlots next = workstation.plus(preparer(WORKSTATION));
+    for (int i = 0; i < 17; i++) {
+      Request container = checkout(GIB);
+      assertNull(SlotAllocator.refusal(next, container));
+      next = next.plus(container);
+    }
+    assertEquals(0, next.memory().committedBytes(), "nothing charged beside the pool");
+    assertEquals(6144 + 17 * 1024, next.release().used());
+    assertEquals(
+        "target workstation has 448 of 24000 MB of release memory free, not 1024",
+        SlotAllocator.refusal(next, checkout(GIB)));
+    // A CI lease still has the whole of the memory beside the pool.
+    assertNull(SlotAllocator.refusal(next, SlotType.CI, 6 * GIB));
+  }
+
+  @Test
+  void theCapacityReadCountsWhatTheLeasesHold() {
+    TargetSlots alpha = target(A, "alpha", 4, 8000, 0);
+    List<SlotAllocator.Grantable> grantable =
+        SlotAllocator.grantable(
+            List.of(alpha), List.of(checkout(GIB), checkout(GIB)), SlotType.RELEASE, 0);
+    assertEquals(8000 - 2048, grantable.get(0).grantable(), "two queued containers hold 2048");
   }
 
   @Test

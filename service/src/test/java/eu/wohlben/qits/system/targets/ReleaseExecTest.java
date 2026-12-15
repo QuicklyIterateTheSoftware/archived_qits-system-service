@@ -65,6 +65,8 @@ class ReleaseExecTest {
 
   @Inject Leases leases;
 
+  @Inject eu.wohlben.qits.system.targets.control.TargetAllocation allocation;
+
   @TestHTTPResource("/")
   URI base;
 
@@ -640,45 +642,75 @@ class ReleaseExecTest {
 
   @Test
   void aShrinkAppliesAtOnceAndAGrowthWaitsRunningUntilThereIsRoom() throws Exception {
+    offer(target, 4000);
     connect();
-    UUID big = running(600, "rel-rr-1");
+    UUID big = running(2400, "rel-rr-1");
+    // qits-3950: a 0 MB lease holds its 1g checkout limit, 1024 MB, so 576 are free.
     UUID small = running(0, "rel-rr-2");
-    resize(small, 600)
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(3424));
+    resize(small, 2000)
         .then()
         .statusCode(200)
         .body("state", equalTo("RUNNING"))
         .body("releaseMemory", equalTo(0))
-        .body("releaseMemoryRequested", equalTo(600));
-    await(() -> String.valueOf(TargetRows.reload(small).detail).startsWith("waits to grow"), "the growth waits");
-    resize(small, 700).then().statusCode(200).body("releaseMemoryRequested", equalTo(700));
-    resize(small, 600).then().statusCode(200).body("releaseMemoryRequested", equalTo(600));
-    resize(big, 400).then().statusCode(200).body("releaseMemory", equalTo(400)).body("releaseMemoryRequested", nullValue());
-    await(() -> Integer.valueOf(600).equals(TargetRows.reload(small).releaseMemory), "the growth is granted");
+        .body("releaseMemoryRequested", equalTo(2000));
+    await(
+        () -> String.valueOf(TargetRows.reload(small).detail).startsWith("waits to grow to 2000 MB"),
+        "the growth waits for the 976 MB it lacks");
+    resize(small, 2100).then().statusCode(200).body("releaseMemoryRequested", equalTo(2100));
+    resize(small, 2000).then().statusCode(200).body("releaseMemoryRequested", equalTo(2000));
+    resize(big, 1500).then().statusCode(200).body("releaseMemory", equalTo(1500)).body("releaseMemoryRequested", nullValue());
+    await(() -> Integer.valueOf(2000).equals(TargetRows.reload(small).releaseMemory), "the growth is granted");
     Lease grown = TargetRows.reload(small);
     assertNull(grown.releaseMemoryRequested);
     assertNull(grown.detail);
     Estate estate =
         runner.await(
             Estate.class,
-            e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(small.toString()) && "600m".equals(l.memory())));
+            e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(small.toString()) && "2000m".equals(l.memory())));
     assertEquals(
-        "400m",
+        "1500m",
         estate.leases().stream().filter(l -> l.leaseId().equals(big.toString())).findFirst().orElseThrow().memory());
-    operator().get("/system/api/targets/" + target).then().statusCode(200).body(containsString("1000"));
+    operator()
+        .get("/system/api/targets/" + target)
+        .then()
+        .statusCode(200)
+        .body("releaseMemory.total", equalTo(4000))
+        .body("releaseMemory.used", equalTo(3500));
   }
 
   @Test
   void aShrinkDropsAWaitingGrowthAndAZeroLeaseGetsTheCheckoutLimit() throws Exception {
+    offer(target, 4000);
     connect();
-    running(1000, "rel-rr-1");
-    UUID small = running(100, "rel-rr-2");
-    resize(small, 500).then().statusCode(200).body("releaseMemoryRequested", equalTo(500));
+    running(2000, "rel-rr-1");
+    UUID small = running(1500, "rel-rr-2");
+    resize(small, 2600).then().statusCode(200).body("releaseMemoryRequested", equalTo(2600));
     await(() -> String.valueOf(TargetRows.reload(small).detail).startsWith("waits to grow"), "the growth waits");
+    // 0 MB holds its 1g limit, 1024 MB: less than the 1500 it holds, so at once.
     resize(small, 0).then().statusCode(200).body("releaseMemory", equalTo(0)).body("releaseMemoryRequested", nullValue());
     assertNull(TargetRows.reload(small).detail);
     runner.await(
         Estate.class,
         e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(small.toString()) && "1g".equals(l.memory())));
+  }
+
+  @Test
+  void aResizeToZeroThatRaisesTheLimitWaitsForRoom() throws Exception {
+    // qits-3950: 100 MB resized to 0 runs under the 1g checkout limit, so it grows by 924 MB.
+    offer(target, 1000);
+    connect();
+    running(800, "rel-rr-1");
+    UUID tiny = running(100, "rel-rr-2");
+    resize(tiny, 0)
+        .then()
+        .statusCode(200)
+        .body("releaseMemory", equalTo(100))
+        .body("releaseMemoryRequested", equalTo(0));
+    await(
+        () -> String.valueOf(TargetRows.reload(tiny).detail).startsWith("waits to grow to 1024 MB"),
+        "the growth waits");
+    resize(tiny, 50).then().statusCode(200).body("releaseMemory", equalTo(50)).body("releaseMemoryRequested", nullValue());
   }
 
   @Test
@@ -759,7 +791,18 @@ class ReleaseExecTest {
         .body("leases[0].releaseMemory", equalTo(0));
     connect();
     UUID lease = UUID.fromString(release().get(PREPARER).path("leases[0].id"));
+    // qits-3950: the preparer holds its 6144m limit of the pool; 1000 MB never holds it.
+    await(
+        () ->
+            ("target lab offers 1000 MB of release memory, less than the 6144 MB this lease holds:"
+                    + " it never fits there")
+                .equals(TargetRows.reload(lease).detail),
+        "the preparer says why it waits");
+    assertEquals(LeaseState.QUEUED, TargetRows.reload(lease).state);
+    offer(target, 8000);
+    allocation.pass();
     await(() -> TargetRows.reload(lease).state == LeaseState.GRANTED, "the preparer is granted");
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(6144));
     Estate estate =
         runner.await(Estate.class, e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(lease.toString())));
     var entry = estate.leases().stream().filter(l -> l.leaseId().equals(lease.toString())).findFirst().orElseThrow();

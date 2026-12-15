@@ -457,8 +457,9 @@ public class Leases {
 
   /**
    * <b>A RELEASE lease's memory, resized in place</b> (qits-3601). QUEUED: it is simply asked for
-   * {@code memoryMb} instead. GRANTED or RUNNING: a size at or below what it holds is applied at
-   * once, and any growth still waiting is dropped; a larger size waits for room in its target's
+   * {@code memoryMb} instead. GRANTED or RUNNING: a size that holds no more of the pool than the
+   * lease holds now ({@link TargetAllocation#poolHoldAt}, {@link TargetAllocation#poolHoldOf}: its
+   * MB or its limit, whichever is more, qits-3950) is applied at once, and any growth still waiting is dropped; a larger size waits for room in its target's
    * release memory, in the queue with the QUEUED RELEASE leases at the time it was asked, while the
    * lease keeps RUNNING with what it holds ({@code releaseMemoryRequested} says what it waits for).
    * A growth asked again while it waits keeps its place. The runner applies the new limit to the
@@ -501,7 +502,11 @@ public class Leases {
                       lease.specHash = LeaseSpecs.hash(spec);
                     }
                     case GRANTED, RUNNING -> {
-                      if (memoryMb <= lease.releaseUnits()) {
+                      // qits-3950: a size that holds no more of the pool than the lease holds now,
+                      // its limit included, needs no room. Any other waits for the MB it lacks
+                      // (TargetAllocation.growthOf): 0 MB under the 1g checkout limit holds 1024,
+                      // so 100 MB resized to 0 grows.
+                      if (allocation.poolHoldAt(memoryMb) <= allocation.poolHoldOf(lease)) {
                         applied[0] = lease.releaseUnits() != memoryMb;
                         lease.releaseMemory = memoryMb;
                         lease.releaseMemoryRequested = null;

@@ -124,16 +124,26 @@ concurrent 6g leases, not four, once it takes CI. Change it in
 `TargetAllocatorTest` first: the dossier's worked example is the first table there.
 
 **RELEASE is a pool of MB, not slots** (qits-3371). `SlotAllocator.ReleasePool`: a target offers
-`P` MB (`max_release_memory`), its RELEASE leases take `U`, and a RELEASE lease of `u` MB fits when
-`P > 0 and U + u ≤ P`, whatever their number. RELEASE is left out of `n_total`, the slot rule, the
-reservations and `slotsByMemory`; `fits` never grants it. `P × 1 MB` comes off `C` in
-`TargetAllocation.capacityOf`, like the reserve, and `committedInTransaction` leaves out every lease
-with `release_memory > 0`: the pool is charged once, by the pool. A 0 MB RELEASE lease (checkout,
-dependencies) takes nothing from the pool and is charged its fixed limit (`release.checkout-memory`)
-in `M`. `Leases.releaseLimit` writes the container limit (`<u>m`, or the checkout limit) over the
-owner's. A volume is held with no lease by `WorkVolumes.commission` (`PUT /work-volumes/{workKey}`,
-RELEASE tenants only), on `SlotAllocator.volumeTarget`; the estate's `workVolumes` names every
-volume a target holds so the runner makes it. The capacity read answers MB for RELEASE.
+`P` MB (`max_release_memory`). Every RELEASE and IMAGE_BUILD lease holds `h = max(u, ⌈limit⌉)` MB of
+it (`ReleasePool.hold`, `TargetAllocation.poolHoldOf`, qits-3950): `u` its MB, `limit` the memory
+its container runs under (the estate's per-lease `memory`, else `spec.limits.memory`). A 0 MB
+request container under the 1g checkout limit holds 1024; the preparer holds 6144. Its leases hold
+`U`, and a lease fits when `P > 0 and U + h ≤ P`, whatever their number; one with `h > P` never fits
+there and says so. Release leases are asked against the pool only and charged to nothing else:
+`P × 1 MB` comes off `C` in `TargetAllocation.capacityOf`, like the reserve, and
+`committedInTransaction` leaves out every lease of a release type. RELEASE is left out of `n_total`,
+the slot rule, the reservations and `slotsByMemory`; `fits` never grants it. Placement takes the
+most pool MB free, then the name. Before qits-3950 a 0 MB lease took nothing from the pool and was
+charged in `M`: the pool read 0 used, every placement went to the biggest offer, and 22 containers
+starved the workstation's preparer for 5 hours (2026-12-15). `releaseUsedInTransaction` is the one
+figure placement, the target view's `releaseMemory` and the capacity read show.
+`Leases.releaseLimit` writes the container limit (`<u>m`, or the checkout limit) over the owner's.
+A volume is held with no lease by `WorkVolumes.commission` (`PUT /work-volumes/{workKey}`, RELEASE
+tenants only), on `SlotAllocator.volumeTarget`, which ranks by pool free less what is bound there
+and not held yet (`TargetAllocation.pendingReleaseInTransaction`: QUEUED release leases pinned
+there, waiting growths, and the checkout limit for each release volume no live lease mounts), so a
+burst of requests spreads; the estate's `workVolumes` names every volume a target holds so the
+runner makes it. The capacity read answers MB for RELEASE.
 `ReleaseAllocatorTest` is the table; `ReleaseLeasesTest` the APIs and the volume's life.
 IMAGE_BUILD takes MB of the same pool and is also held by the target's builder (qits-3886,
 `ReleasePool.builderFits`): `G = 0 or G + u ≤ B_MB`, `G` the MB of its occupying IMAGE_BUILD leases
@@ -160,8 +170,10 @@ its env keys only, never a value. At most 4 run in a lease, `release.preparer-co
 preparer, one at a time per work key there. A start may carry the caller's `key` (`start_key`,
 unique per lease): a repeat answers the command it made (200), unless that one never reached its
 runner. Repository code is trusted: no wall between requests.
-`PUT /leases/{id}/memory` (`Leases.resize`) resizes a RELEASE lease in place: a growth waits in
-`release_memory_requested`, queued with the QUEUED RELEASE leases (`TargetAllocation.growthOf`);
+`PUT /leases/{id}/memory` (`Leases.resize`) resizes a RELEASE lease in place: a size that holds no
+more of the pool than the lease holds now applies at once (`poolHoldAt` ≤ `poolHoldOf`; 100 MB to 0
+grows, to the 1g checkout limit); any other waits in `release_memory_requested` for the MB it lacks,
+queued with the QUEUED RELEASE leases (`TargetAllocation.growthOf`);
 the estate's per-lease `memory` carries the limit, `release.checkout-memory` at 0 MB.
 `ReleasePreparers` keeps one standing preparer lease (role PREPARER, 0 MB, limit
 `release.preparer-memory`) on every target that offers release memory, from the spec of

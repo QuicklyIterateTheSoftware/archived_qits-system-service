@@ -288,15 +288,19 @@ class ReleaseLeasesTest {
     assertEquals(LeaseState.GRANTED, TargetRows.reload(ci).state);
   }
 
+  /**
+   * qits-3950: a 0 MB lease runs under the fixed checkout limit and holds that limit of the pool,
+   * and nothing of the memory beside it. The target's view, the capacity read and placement read
+   * the same figure.
+   */
   @Test
-  void checkoutAndDependencyWorkMountsTheVolumeWithNoReleaseMemoryUnderTheFixedLimit()
-      throws Exception {
+  void checkoutWorkHoldsItsFixedLimitOfThePoolAndEveryReadSaysSo() throws Exception {
     UUID target = connectedLab();
     offer(target, "8000").then().statusCode(200);
     hold("rel-rr-2").then().statusCode(201);
-    UUID all = build("rel-rr-2-build", "rel-rr-2", 8000);
+    UUID most = build("rel-rr-2-build", "rel-rr-2", 6976);
     allocation.pass();
-    assertEquals(LeaseState.GRANTED, TargetRows.reload(all).state);
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(most).state);
 
     UUID checkout = build("rel-rr-2-checkout", "rel-rr-2", 0);
     allocation.pass();
@@ -307,7 +311,54 @@ class ReleaseLeasesTest {
         .then()
         .body("releaseMemory", equalTo(0))
         .body("spec.limits.memory", equalTo("1g"));
-    admin().get(TARGETS + "/" + target).then().body("releaseMemory.used", equalTo(8000));
+    admin()
+        .get(TARGETS + "/" + target)
+        .then()
+        .body("releaseMemory.used", equalTo(8000))
+        .body("releaseMemory.free", equalTo(0));
+    admin()
+        .get(TARGETS + "/capacity?slotType=release")
+        .then()
+        .statusCode(200)
+        .body("held", equalTo(8000))
+        .body("grantable", equalTo(0));
+
+    // The pool is full, so the next checkout waits, though the memory beside it is all free.
+    UUID next = build("rel-rr-2-checkout-2", "rel-rr-2", 0);
+    allocation.pass();
+    assertEquals(LeaseState.QUEUED, TargetRows.reload(next).state);
+    assertEquals(
+        "target lab has 0 of 8000 MB of release memory free, not 1024",
+        TargetRows.reload(next).detail);
+  }
+
+  /**
+   * qits-3950: a volume goes to the target with the most pool free once what is bound for each is
+   * counted, so requests opened in a burst, before their first container, spread.
+   */
+  @Test
+  void requestsOpenedInABurstSpreadTheirVolumes() throws Exception {
+    UUID alpha = connectedLab();
+    offer(alpha, "8000").then().statusCode(200);
+    UUID beta = UUID.randomUUID();
+    TargetRows.target(beta, "lab2", 4, "client-lab2", false);
+    TargetRows.memory(beta, 16 * GIB, null);
+    bearers.grant("Bearer runner-lab2", "client-lab2", "qits:target-runner");
+    FakeTargetRunner second = FakeTargetRunner.dial(base, "Bearer runner-lab2");
+    try {
+      second.hello(4, "qits-system-runner-dot-claude-lab2");
+      second.await(Ack.class);
+      second.await(Estate.class);
+      offer(beta, "8000").then().statusCode(200);
+
+      // the same 8000 MB free: the name decides, then the volume held there counts against it
+      hold("rel-rr-a").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
+      hold("rel-rr-b").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+      hold("rel-rr-c").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
+      hold("rel-rr-d").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+    } finally {
+      second.close();
+    }
   }
 
   @Test
