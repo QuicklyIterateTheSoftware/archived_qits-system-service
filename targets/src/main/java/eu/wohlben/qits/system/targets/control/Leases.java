@@ -166,11 +166,9 @@ public class Leases {
   }
 
   /**
-   * The repository a RELEASE lease is for (qits-3545), or the one a from-git IMAGE_BUILD lease
-   * builds (qits-3952): its project and its name. On a RELEASE lease the runner mounts that
-   * repository's objects from the node git mirror into the lease, read-only, when the mirror holds
-   * it; on an IMAGE_BUILD lease it says the build takes its context from the git host, so the runner
-   * runs it with no work volume.
+   * The repository a RELEASE lease is for (qits-3545): its project and its name. The runner mounts
+   * that repository's objects from the node git mirror into the lease, read-only, when the mirror
+   * holds it.
    */
   public record Repository(UUID projectId, String name) {}
 
@@ -183,32 +181,19 @@ public class Leases {
       java.util.regex.Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}");
 
   /**
-   * Whether {@code request} is a from-git image build (qits-3952): an IMAGE_BUILD lease that names a
-   * repository. Its build context comes from the git host, not a work volume, so it keeps none.
-   */
-  static boolean fromGit(NewLease request) {
-    return request.slotType() == SlotType.IMAGE_BUILD && request.repository() != null;
-  }
-
-  /**
-   * A lease's repository, checked: absent is none. Only a RELEASE lease (qits-3545) and a from-git
-   * IMAGE_BUILD lease (qits-3952) name one (400 on any other type), with a name the mirror can hold
-   * (400), and only of the lease's own project: 403 {@link TargetRefusal#REPOSITORY_NOT_IN_PROJECT}
-   * when the lease names no project or another one. Repository code is trusted (owner ruling
-   * 2026-12-09), so this is the only wall: a lease never reads another project's repositories.
-   *
-   * <p>An IMAGE_BUILD lease that names a repository builds from the git host and has no work volume
-   * (the runner's IMAGE_BUILD_GIT policy): it takes no {@code workKey}, and its {@code imageBuild}
-   * names no {@code worktree} and no {@code outputDir} (400 each). An {@code imageBuild} that is not
-   * an object is left to {@link #requireImageBuild}, which refuses it in its own words.
+   * A RELEASE lease's repository, checked (qits-3545): absent is none. Only a RELEASE lease names
+   * one (400), with a name the mirror can hold (400), and only of the lease's own project: 403
+   * {@link TargetRefusal#REPOSITORY_NOT_IN_PROJECT} when the lease names no project or another
+   * one. Repository code is trusted (owner ruling 2026-12-09), so this is the only wall: a lease
+   * never reads another project's repositories.
    */
   static void requireRepository(NewLease request) {
     Repository repository = request.repository();
     if (repository == null) {
       return;
     }
-    if (request.slotType() != SlotType.RELEASE && request.slotType() != SlotType.IMAGE_BUILD) {
-      throw TargetRefusal.badRequest("Only a RELEASE or IMAGE_BUILD lease names a repository");
+    if (request.slotType() != SlotType.RELEASE) {
+      throw TargetRefusal.badRequest("Only a RELEASE lease names a repository");
     }
     String name = repository.name();
     if (name == null || !REPOSITORY_NAME.matcher(name).matches() || name.endsWith(".git")) {
@@ -226,26 +211,6 @@ public class Leases {
               + request.projectId()
               + ", the repository's "
               + repository.projectId());
-    }
-    if (fromGit(request)) {
-      if (request.workKey() != null) {
-        throw TargetRefusal.badRequest(
-            "An IMAGE_BUILD lease that names a repository builds from the git host and keeps no"
-                + " work volume, so it takes no workKey");
-      }
-      JsonNode build = request.imageBuild();
-      if (build != null && build.isObject()) {
-        if (build.hasNonNull("worktree")) {
-          throw TargetRefusal.badRequest(
-              "An IMAGE_BUILD lease that names a repository builds from the git host, so its"
-                  + " imageBuild names no worktree");
-        }
-        if (build.hasNonNull("outputDir")) {
-          throw TargetRefusal.badRequest(
-              "An IMAGE_BUILD lease that names a repository has no work volume to export to, so its"
-                  + " imageBuild names no outputDir");
-        }
-      }
     }
   }
 
@@ -281,12 +246,10 @@ public class Leases {
     if (request.slotType() == SlotType.CI && request.workKey() != null) {
       throw TargetRefusal.badRequest("A CI lease keeps no work volume, so it takes no workKey");
     }
-    // Before the release memory: a from-git IMAGE_BUILD lease (qits-3952) takes no workKey, and is
-    // told so rather than that its workKey is not a release one.
-    requireRepository(request);
     requireReleaseMemory(request);
     // qits-3886: an IMAGE_BUILD lease always reserves builder memory; none or 0 is the default.
     Integer releaseMemory = releaseMemoryOf(request, config.release().imageBuildMemory());
+    requireRepository(request);
     JsonNode imageBuild = requireImageBuild(request);
     Map<String, String> adopt = requireAdopt(request.adopt(), request.workKey());
     ObjectNode spec =
@@ -393,9 +356,7 @@ public class Leases {
   /**
    * 400 unless {@code request} names release memory exactly when it is a RELEASE lease (qits-3371):
    * a RELEASE lease names its MB (0 or more) and its work key, the volume of its request; any other
-   * names none. An IMAGE_BUILD lease names its work key too, except a from-git one (qits-3952,
-   * {@link #fromGit}), which has no volume and whose missing work key {@link #requireRepository}
-   * already required.
+   * names none.
    */
   static void requireReleaseMemory(NewLease request) {
     if (!request.slotType().usesReleaseMemory()) {
@@ -409,9 +370,6 @@ public class Leases {
         || (request.releaseMemory() != null && request.releaseMemory() < 0)) {
       throw TargetRefusal.badRequest(
           "A " + request.slotType().name() + " lease needs releaseMemory: the MB it takes, or 0");
-    }
-    if (fromGit(request)) {
-      return;
     }
     if (request.workKey() == null) {
       throw TargetRefusal.badRequest(

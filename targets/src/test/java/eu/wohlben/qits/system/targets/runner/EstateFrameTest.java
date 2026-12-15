@@ -127,34 +127,4 @@ class EstateFrameTest {
     assertTrue(TargetRegistry.tooLarge("a".repeat(TargetRegistry.RUNNER_MESSAGE_LIMIT + 1)));
     assertTrue(TargetRegistry.tooLarge("ä".repeat(TargetRegistry.RUNNER_MESSAGE_LIMIT / 2 + 1)));
   }
-
-  /**
-   * qits-3952: an IMAGE_BUILD entry carries its repository, which is what the runner keys its
-   * IMAGE_BUILD_GIT policy (no work volume) on; a CI entry still carries none.
-   */
-  @Test
-  void anImageBuildEntryCarriesItsRepository() throws Exception {
-    UUID project = UUID.randomUUID();
-    String build = "{\"context\":\".\",\"image\":\"registry.example/app:1\",\"push\":true}";
-    TargetAllocation.EstateEntry fromGit =
-        new TargetAllocation.EstateEntry(
-            UUID.randomUUID(), SlotType.IMAGE_BUILD, "RUNNING", spec(), "hash-1", null, null, 0,
-            "1g", null, project, "qits-ci-service", build);
-    TargetAllocation.EstateEntry ci =
-        new TargetAllocation.EstateEntry(
-            UUID.randomUUID(), SlotType.CI, "RUNNING", spec(), "hash-2", null, null, 0, null, null,
-            project, "qits-ci-service", null);
-
-    TargetFrames frames = frames();
-    Estate decoded = (Estate) frames.decode(frames.encodeEstate(view(List.of(fromGit, ci))));
-
-    LeaseEntry image = decoded.leases().get(0);
-    assertEquals(
-        new eu.wohlben.qits.systemrunner.protocol.LeaseRepository(
-            project.toString(), "qits-ci-service"),
-        image.repository());
-    assertNull(image.workVolume());
-    assertNull(image.imageBuild().worktree());
-    assertNull(decoded.leases().get(1).repository());
-  }
 }
