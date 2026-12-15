@@ -255,13 +255,14 @@ class ReleaseAllocatorTest {
     assertTrue(containers.getOrDefault(WS_PROOF, 0) > 0, "ws-proof takes some: " + containers);
     assertTrue(containers.get(WORKSTATION) < 22, "not all on the workstation: " + containers);
 
-    // Every pool ends within one container of the others, as the most-free rule spreads them.
-    int workstationFree = 24000 - 6144 - containers.get(WORKSTATION) * 1024;
-    int laptopFree = 6000 - containers.get(LAPTOP) * 1024;
-    int wsProofFree = 12000 - 6144 - containers.get(WS_PROOF) * 1024;
-    int most = Math.max(workstationFree, Math.max(laptopFree, wsProofFree));
-    int least = Math.min(workstationFree, Math.min(laptopFree, wsProofFree));
-    assertTrue(most - least <= 1024, "free " + workstationFree + "/" + laptopFree + "/" + wsProofFree);
+    // Every pool ends within one container's share of the others, as the least-loaded rule
+    // spreads them by the share of each pool still open (qits-3950).
+    double workstationFree = (24000 - 6144 - containers.get(WORKSTATION) * 1024) / 24000.0;
+    double laptopFree = (6000 - containers.get(LAPTOP) * 1024) / 6000.0;
+    double wsProofFree = (12000 - 6144 - containers.get(WS_PROOF) * 1024) / 12000.0;
+    double most = Math.max(workstationFree, Math.max(laptopFree, wsProofFree));
+    double least = Math.min(workstationFree, Math.min(laptopFree, wsProofFree));
+    assertTrue(most - least <= 1024 / 6000.0, "free " + workstationFree + "/" + laptopFree + "/" + wsProofFree);
   }
 
   @Test
@@ -420,5 +421,357 @@ class ReleaseAllocatorTest {
         SlotAllocator.grantable(
             List.of(withBuilder(A, "alpha", 24000, 4000, 4000)), List.of(), SlotType.IMAGE_BUILD, 0);
     assertEquals(4192, grantable.get(0).grantable());
+  }
+
+  // --- one budget, run in turn (qits-3950) -------------------------------------------------------
+
+  /** What an idle container or preparer holds: the 128m idle limit. */
+  private static final int IDLE = 128;
+
+  /** A growth of a lease placed on {@code target}: it holds {@code held} and asks to hold {@code wanted}. */
+  private static Request growth(UUID lease, UUID target, int held, int wanted, Instant asked) {
+    return Request.release(lease, 0, asked, target, 0, Math.max(0, wanted - held));
+  }
+
+  /**
+   * One container of the replay, or a preparer: its target, what it holds of the pool, the commands
+   * it runs and still has to run, and the growth it waits for.
+   */
+  private static final class Box {
+    final UUID id = UUID.randomUUID();
+    final String name;
+    final UUID target;
+    final java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
+    final List<int[]> running = new ArrayList<>(); // {mb, passes left}
+    int held = IDLE;
+    Integer wanted;
+    Instant askedAt;
+    int waitedFor;
+    int mostWaited;
+    Box preparer;
+    boolean checkedOut;
+    boolean finished;
+
+    Box(String name, UUID target) {
+      this.name = name;
+      this.target = target;
+    }
+
+    int runningMb() {
+      return running.stream().mapToInt(r -> r[0]).sum();
+    }
+  }
+
+  /**
+   * The outcome of a replay: its passes, the most held at once, the longest wait, where the requests
+   * went, and how many each target held provisioned right after the burst.
+   */
+  private record Replayed(
+      int passes,
+      int mostHeld,
+      int mostWaited,
+      Map<String, Integer> requests,
+      Map<String, Integer> provisionedAtFirst) {}
+
+  private static Replayed replay(Map<String, Integer> pools, int requests, int[][] steps) {
+    return replay(pools, Map.of(), requests, steps);
+  }
+
+  /**
+   * Today's replay, in passes: qits-release's behaviour against this rule. {@code requests} are
+   * opened in one burst: each request's volume goes where {@link SlotAllocator#volumeTarget} puts
+   * it, counting what is already bound for each target (a checkout each), and its container is made
+   * at once there, idle. Every container holds the idle limit with nothing running; before a
+   * command it asks to hold what runs plus the command, and starts it once granted; after, it gives
+   * back all but what still runs, which drops a growth it waits for, and asks again (behind every
+   * older ask). Each target's preparer runs up to 4 checkouts (1000 MB each) at once; each request's
+   * container runs its steps after its checkout, one at a time.
+   */
+  private static Replayed replay(
+      Map<String, Integer> pools, Map<String, Integer> runsAtOnce, int requests, int[][] steps) {
+    Map<UUID, String> names = new java.util.LinkedHashMap<>();
+    Map<UUID, Integer> totals = new java.util.HashMap<>();
+    Map<UUID, Box> preparers = new java.util.LinkedHashMap<>();
+    List<Box> all = new ArrayList<>();
+    pools.forEach(
+        (name, mb) -> {
+          UUID id = UUID.nameUUIDFromBytes(name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          names.put(id, name);
+          totals.put(id, mb);
+          Box preparer = new Box("preparer on " + name, id);
+          preparers.put(id, preparer);
+          all.add(preparer);
+        });
+    java.util.function.Function<UUID, Integer> heldOn =
+        id -> all.stream().filter(b -> b.target.equals(id)).mapToInt(b -> b.held).sum();
+    // The burst: every volume placed before any checkout ran, each bound for a checkout; a request
+    // no target has room for waits unprovisioned, and is placed once a provisioned one ends.
+    Map<UUID, Long> pending = new java.util.HashMap<>();
+    Map<UUID, Integer> concurrency = new java.util.HashMap<>();
+    names.forEach(
+        (id, name) -> {
+          if (runsAtOnce.containsKey(name)) {
+            concurrency.put(id, runsAtOnce.get(name));
+          }
+        });
+    Map<UUID, Integer> provisioned = new java.util.HashMap<>();
+    Map<String, Integer> spread = new java.util.TreeMap<>();
+    java.util.ArrayDeque<Box> unprovisioned = new java.util.ArrayDeque<>();
+    for (int i = 0; i < requests; i++) {
+      Box box = new Box("rel-rr-" + i + "-c1", null);
+      for (int mb : steps[i % steps.length]) {
+        box.todo.add(mb);
+      }
+      unprovisioned.add(box);
+    }
+    List<Box> containers = new ArrayList<>();
+    Map<UUID, Box> byId = new java.util.HashMap<>();
+    all.forEach(b -> byId.put(b.id, b));
+    Map<Box, java.util.ArrayDeque<Box>> checkouts = new java.util.HashMap<>();
+    Runnable provision =
+        () -> {
+          while (!unprovisioned.isEmpty()) {
+            List<TargetSlots> slots = new ArrayList<>();
+            names.forEach((id, name) -> slots.add(target(id, name, 3, totals.get(id), heldOn.apply(id))));
+            UUID on = SlotAllocator.volumeTarget(slots, pending, provisioned, concurrency);
+            if (on == null) {
+              return;
+            }
+            Box waiting = unprovisioned.poll();
+            Box box = new Box(waiting.name, on);
+            box.todo.addAll(waiting.todo);
+            pending.merge(on, 1024L, Long::sum);
+            provisioned.merge(on, 1, Integer::sum);
+            spread.merge(names.get(on), 1, Integer::sum);
+            box.preparer = preparers.get(on);
+            box.preparer.todo.add(0);
+            checkouts.computeIfAbsent(box.preparer, p -> new java.util.ArrayDeque<>()).add(box);
+            containers.add(box);
+            all.add(box);
+            byId.put(box.id, box);
+          }
+        };
+    provision.run();
+    Map<String, Integer> provisionedAtFirst = new java.util.TreeMap<>();
+    provisioned.forEach((id, n) -> provisionedAtFirst.put(names.get(id), n));
+    Map<Box, java.util.ArrayDeque<Box>> checkingOut = new java.util.HashMap<>();
+    int mostHeld = 0;
+    Instant clock = T0;
+    int pass = 0;
+    for (; pass < 10_000; pass++) {
+      // the commands that end this pass give their memory back at once
+      for (Box box : all) {
+        int before = box.running.size();
+        box.running.removeIf(r -> --r[1] <= 0);
+        int ended = before - box.running.size();
+        if (preparers.containsValue(box)) {
+          for (int i = 0; i < ended; i++) {
+            Box done = checkingOut.get(box).poll();
+            done.checkedOut = true;
+            pending.merge(done.target, -1024L, Long::sum);
+          }
+        } else if (ended > 0 && box.todo.isEmpty() && box.running.isEmpty() && !box.finished) {
+          // the request ends: its volume goes, and a waiting one is provisioned
+          box.finished = true;
+          provisioned.merge(box.target, -1, Integer::sum);
+        }
+        if (ended > 0) {
+          box.held = Math.max(IDLE, box.runningMb());
+          box.wanted = null;
+        }
+      }
+      provision.run();
+      for (UUID id : concurrency.keySet()) {
+        assertTrue(
+            provisioned.getOrDefault(id, 0) <= concurrency.get(id),
+            "pass " + pass + ": " + names.get(id) + " holds more requests than it runs at once");
+      }
+      // the asks: one more command each, where one may start
+      for (Box box : List.copyOf(all)) {
+        boolean isPreparer = preparers.containsValue(box);
+        boolean mayAsk =
+            isPreparer
+                ? !box.todo.isEmpty() && box.running.size() < 4
+                : box.checkedOut && !box.todo.isEmpty() && box.running.isEmpty();
+        if (mayAsk && box.wanted == null) {
+          box.wanted = box.runningMb() + (isPreparer ? 1000 : box.todo.peek());
+          clock = clock.plusMillis(1);
+          box.askedAt = clock;
+        }
+      }
+      List<Request> queue = new ArrayList<>();
+      for (Box box : all) {
+        if (box.wanted != null) {
+          queue.add(growth(box.id, box.target, box.held, box.wanted, box.askedAt));
+        }
+      }
+      if (queue.isEmpty() && all.stream().allMatch(b -> b.running.isEmpty()) && unprovisioned.isEmpty()) {
+        break;
+      }
+      List<TargetSlots> slots = new ArrayList<>();
+      names.forEach((id, name) -> slots.add(target(id, name, 3, totals.get(id), heldOn.apply(id))));
+      List<Decision> decisions = SlotAllocator.allocate(slots, queue);
+      boolean anyRunning = all.stream().anyMatch(b -> !b.running.isEmpty());
+      boolean anyGranted = decisions.stream().anyMatch(Decision::granted);
+      assertTrue(anyRunning || anyGranted, "pass " + pass + ": nothing runs and nothing is granted");
+      // oldest first: once one waits for a target's pool, nothing asked after it there is granted
+      java.util.Set<UUID> oneWaits = new java.util.HashSet<>();
+      for (Decision decision : decisions) {
+        Box box = byId.get(decision.leaseId());
+        if (decision.granted()) {
+          assertFalse(oneWaits.contains(box.target), "pass " + pass + ": " + box.name + " passed an older ask");
+          box.held = Math.max(box.held, box.wanted);
+          if (preparers.containsValue(box)) {
+            box.todo.poll();
+            checkingOut.computeIfAbsent(box, p -> new java.util.ArrayDeque<>()).add(checkouts.get(box).poll());
+            box.running.add(new int[] {1000, 2});
+          } else {
+            int mb = box.todo.poll();
+            box.running.add(new int[] {mb, 1 + mb / 1000});
+          }
+          box.wanted = null;
+          box.mostWaited = Math.max(box.mostWaited, box.waitedFor);
+          box.waitedFor = 0;
+        } else {
+          assertTrue(decision.detail().contains("release memory"), decision.detail());
+          oneWaits.add(box.target);
+          box.waitedFor++;
+        }
+      }
+      for (UUID id : names.keySet()) {
+        int held = heldOn.apply(id);
+        assertTrue(held <= totals.get(id), "pass " + pass + ": " + held + " MB held of " + totals.get(id));
+      }
+      mostHeld = Math.max(mostHeld, all.stream().mapToInt(b -> b.held).sum());
+      for (Box box : all) {
+        if (box.running.isEmpty()) {
+          assertEquals(IDLE, box.held, "pass " + pass + ": idle " + box.name + " holds only the floor");
+        }
+      }
+    }
+    assertTrue(unprovisioned.isEmpty(), unprovisioned.size() + " requests were never provisioned");
+    assertEquals(requests, containers.size());
+    for (Box box : all) {
+      assertTrue(box.todo.isEmpty() && box.running.isEmpty(), box.name + " never finished");
+      assertEquals(IDLE, box.held, box.name + " holds only the floor at the end");
+    }
+    int mostWaited = all.stream().mapToInt(b -> b.mostWaited).max().orElse(0);
+    return new Replayed(pass, mostHeld, mostWaited, spread, provisionedAtFirst);
+  }
+
+  @Test
+  void todaysTwentyTwoRequestsOnTenThousandMegabytesAllRunInTurn() {
+    // 2026-12-15: the workstation at 10000 MB, its preparer and 22 request containers, every request
+    // wanting its 1g checkout and then 3000 to 6000 MB steps. It all ends, nothing deadlocks, the
+    // pool is never exceeded and every idle container holds only the floor.
+    int[][] steps = {{3000, 1000}, {6000}, {4000, 1000}, {5000, 6000}};
+    Replayed outcome = replay(Map.of("workstation", 10000), 22, steps);
+    assertTrue(outcome.mostHeld() > 6000, "the pool is used: " + outcome);
+    // Nobody waits for ever: the longest wait is bounded by the work before it.
+    assertTrue(outcome.mostWaited() < outcome.passes(), outcome.toString());
+  }
+
+  @Test
+  void aBurstOfTwentyRequestsSpreadsOverEveryReleaseTargetByItsBudget() {
+    // 20 requests opened at once against workstation 24000, qits-laptop 13000 and ws-proof 12000:
+    // their volumes and containers go to all three in proportion to what each offers (24:13:12 of
+    // 20 is 9.8, 5.3 and 4.9), the checkouts run on all three at once, and all of it ends.
+    Map<String, Integer> pools = new java.util.LinkedHashMap<>();
+    pools.put("workstation", 24000);
+    pools.put("qits-laptop", 13000);
+    pools.put("ws-proof", 12000);
+    int[][] steps = {{3000, 1000}, {6000}, {4000, 1000}, {5000, 6000}};
+    Replayed outcome = replay(pools, 20, steps);
+    Map<String, Integer> spread = outcome.requests();
+    assertTrue(Math.abs(spread.get("workstation") - 10) <= 1, spread.toString());
+    assertTrue(Math.abs(spread.get("qits-laptop") - 5) <= 1, spread.toString());
+    assertTrue(Math.abs(spread.get("ws-proof") - 5) <= 1, spread.toString());
+    assertEquals(20, spread.values().stream().mapToInt(Integer::intValue).sum());
+    assertTrue(outcome.mostHeld() > 24000, "all three pools work at once: " + outcome);
+  }
+
+  @Test
+  void eachTargetIsGivenAsManyRequestsAheadAsItRunsAtOnce() {
+    // Three targets that run 1, 2 and 3 requests at once and a burst of 20: exactly 1, 2 and 3 are
+    // provisioned, the other 14 wait unprovisioned and are placed as provisioned ones end; all end.
+    Map<String, Integer> pools = new java.util.LinkedHashMap<>();
+    pools.put("one", 4500);
+    pools.put("two", 9000);
+    pools.put("three", 13500);
+    Map<String, Integer> runsAtOnce = new java.util.HashMap<>();
+    pools.forEach((name, mb) -> runsAtOnce.put(name, SlotAllocator.releaseConcurrency(mb, null, 4000)));
+    assertEquals(Map.of("one", 1, "two", 2, "three", 3), runsAtOnce);
+    int[][] steps = {{3000, 1000}, {2000}, {4000}};
+    Replayed outcome = replay(pools, runsAtOnce, 20, steps);
+    assertEquals(Map.of("one", 1, "three", 3, "two", 2), outcome.provisionedAtFirst());
+    assertEquals(20, outcome.requests().values().stream().mapToInt(Integer::intValue).sum());
+  }
+
+  @Test
+  void whatATargetRunsAtOnceIsItsMemoryInBuildsBoundByItsBuilder() {
+    assertEquals(6, SlotAllocator.releaseConcurrency(24000, null, 4000));
+    assertEquals(1, SlotAllocator.releaseConcurrency(24000, 1, 4000), "one build at a time: one");
+    assertEquals(3, SlotAllocator.releaseConcurrency(13000, 4, 4000));
+    assertEquals(1, SlotAllocator.releaseConcurrency(2000, null, 4000), "a small pool still runs one");
+    assertEquals(0, SlotAllocator.releaseConcurrency(0, 2, 4000), "no pool, nothing");
+  }
+
+  @Test
+  void aBigAskIsNeverPassedByASmallOneOnItsTarget() {
+    // 6000 MB run; a 6000 MB ask waits; a stream of 1000 MB asks behind it never takes the 3744
+    // free MB it waits for, so it runs as soon as the running one ends.
+    UUID big = UUID.randomUUID();
+    List<Request> queue = new ArrayList<>();
+    queue.add(growth(big, A, IDLE, 6000, T0));
+    for (int i = 1; i <= 5; i++) {
+      queue.add(growth(UUID.randomUUID(), A, IDLE, 1000, T0.plusSeconds(i)));
+    }
+    TargetSlots busy = target(A, "alpha", 4, 10000, 6000 + 6 * IDLE + IDLE);
+    List<Decision> waiting = SlotAllocator.allocate(List.of(busy), queue);
+    assertEquals(0, granted(waiting), "nothing passes the big one");
+    assertEquals(
+        "target alpha has 3104 of 10000 MB of release memory free, but 5872 MB of it go first to"
+            + " what was asked before; this waits for 872",
+        waiting.get(1).detail());
+    TargetSlots freed = target(A, "alpha", 4, 10000, 6 * IDLE + IDLE);
+    List<Decision> after = SlotAllocator.allocate(List.of(freed), queue);
+    assertTrue(after.get(0).granted(), "the big one goes first");
+    // 9104 free: 5872 for the big one, then 872 each for three small ones; the fourth waits.
+    assertEquals(4, granted(after), "the small ones fill what is left: " + after);
+  }
+
+  @Test
+  void anAskThatNeverFitsHoldsNothingBack() {
+    // qits-laptop at 13000 MB: a 6000 MB step and a 1g checkout run together; a 14000 MB lease never
+    // fits and holds nothing back from the ones behind it. (A growth that never fits is refused at
+    // the resize door and never queued.)
+    UUID preparer = UUID.randomUUID();
+    UUID step = UUID.randomUUID();
+    UUID huge = UUID.randomUUID();
+    TargetSlots laptop = target(LAPTOP, "qits-laptop", 0, 13000, 2 * IDLE);
+    List<Decision> decisions =
+        SlotAllocator.allocate(
+            List.of(laptop),
+            List.of(
+                Request.release(huge, 0, T0, LAPTOP, 14000 * MB, 14000),
+                growth(step, LAPTOP, IDLE, 6000, T0.plusSeconds(1)),
+                growth(preparer, LAPTOP, IDLE, 1000, T0.plusSeconds(2))));
+    assertEquals(
+        "target qits-laptop offers 13000 MB of release memory, less than the 14000 MB this lease"
+            + " holds: it never fits there",
+        decisions.get(0).detail());
+    assertTrue(decisions.get(1).granted(), "the 6000 MB step runs");
+    assertTrue(decisions.get(2).granted(), "and the checkout beside it");
+  }
+
+  @Test
+  void anAskOnAnotherTargetIsNotHeldBack() {
+    UUID big = UUID.randomUUID();
+    List<Decision> decisions =
+        SlotAllocator.allocate(
+            List.of(target(A, "alpha", 4, 8000, 7000), target(B, "beta", 4, 8000, 0)),
+            List.of(growth(big, A, 1000, 8000, T0), growth(UUID.randomUUID(), B, 0, 1000, T0.plusSeconds(1))));
+    assertFalse(decisions.get(0).granted());
+    assertTrue(decisions.get(1).granted(), "beta's pool is its own");
   }
 }

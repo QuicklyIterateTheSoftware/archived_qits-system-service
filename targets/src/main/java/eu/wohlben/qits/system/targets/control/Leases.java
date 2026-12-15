@@ -7,6 +7,7 @@ import eu.wohlben.qits.id.Ids;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.SlotType;
+import eu.wohlben.qits.system.targets.entity.Target;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -434,8 +435,9 @@ public class Leases {
   /**
    * Sets {@code spec.limits.memory} of a RELEASE lease (qits-3371): {@code <MB>m} for one that takes
    * release memory, so the container's limit is what it takes; {@code
-   * qits.system.targets.release.checkout-memory} for one of 0 MB. Whatever the owner sent there is
-   * replaced. Any other type's spec ({@code releaseMemory} null) as it is. Answers the canonical spec.
+   * qits.system.targets.release.idle-memory} for one of 0 MB (qits-3950). Whatever the owner sent
+   * there is replaced. Any other type's spec ({@code releaseMemory} null) as it is. Answers the
+   * canonical spec.
    */
   ObjectNode releaseLimit(ObjectNode spec, SlotType type, Integer releaseMemory) {
     if (releaseMemory == null) {
@@ -444,8 +446,8 @@ public class Leases {
     // An IMAGE_BUILD lease container runs only the lightweight buildctl client; its releaseMemory
     // accounts for buildkitd in the release pool, while the client container gets checkout-memory.
     String memory =
-        type == SlotType.RELEASE && releaseMemory > 0
-            ? releaseMemory + "m"
+        type == SlotType.RELEASE
+            ? (releaseMemory > 0 ? releaseMemory + "m" : config.release().idleMemory())
             : config.release().checkoutMemory();
     ObjectNode limited = spec.deepCopy();
     JsonNode limits = limited.get("limits");
@@ -456,17 +458,21 @@ public class Leases {
   }
 
   /**
-   * <b>A RELEASE lease's memory, resized in place</b> (qits-3601). QUEUED: it is simply asked for
-   * {@code memoryMb} instead. GRANTED or RUNNING: a size that holds no more of the pool than the
+   * <b>A RELEASE lease's memory, resized in place</b> (qits-3601), a request container's and a
+   * preparer's alike (qits-3950): its owner grows it before each command and gives it back after,
+   * so a lease holds release memory only while a command runs in it. QUEUED: it is simply asked
+   * for {@code memoryMb} instead. GRANTED or RUNNING: a size that holds no more of the pool than the
    * lease holds now ({@link TargetAllocation#poolHoldAt}, {@link TargetAllocation#poolHoldOf}: its
-   * MB or its limit, whichever is more, qits-3950) is applied at once, and any growth still waiting is dropped; a larger size waits for room in its target's
-   * release memory, in the queue with the QUEUED RELEASE leases at the time it was asked, while the
-   * lease keeps RUNNING with what it holds ({@code releaseMemoryRequested} says what it waits for).
-   * A growth asked again while it waits keeps its place. The runner applies the new limit to the
-   * running container ({@code docker update}), never recreating it. Its owner alone.
+   * MB or its limit, whichever is more, qits-3950) is applied at once, and any growth still waiting
+   * is dropped; a larger size waits for room in its target's release memory, in the queue with the
+   * QUEUED RELEASE leases at the time it was asked, while the lease keeps RUNNING with what it holds
+   * ({@code releaseMemoryRequested} says what it waits for). A growth asked again while it waits
+   * keeps its place. A growth its target's whole release memory cannot hold is refused: it would
+   * never run there. The runner applies the new limit to the running container ({@code docker
+   * update}), never recreating it. Its owner alone.
    *
    * @throws TargetRefusal 400 for a negative size; 403 NOT_YOUR_LEASE; 404; 409
-   *     NOT_A_RELEASE_LEASE, LEASE_IS_PREPARER, or LEASE_NOT_RUNNING once it is past running
+   *     NOT_A_RELEASE_LEASE, RELEASE_MEMORY_NEVER_FITS, or LEASE_NOT_RUNNING once it is past running
    */
   public Lease resize(UUID id, String ownerApp, Integer memoryMb) {
     if (memoryMb == null || memoryMb < 0) {
@@ -487,11 +493,6 @@ public class Leases {
                         TargetRefusal.NOT_A_RELEASE_LEASE,
                         "Lease " + id + " is " + lease.slotType + "; only RELEASE memory is resized");
                   }
-                  if (lease.preparer()) {
-                    throw TargetRefusal.conflict(
-                        TargetRefusal.LEASE_IS_PREPARER,
-                        "Lease " + id + " is a release preparer; its memory is fixed");
-                  }
                   switch (lease.state) {
                     case QUEUED -> {
                       lease.releaseMemory = memoryMb;
@@ -504,9 +505,13 @@ public class Leases {
                     case GRANTED, RUNNING -> {
                       // qits-3950: a size that holds no more of the pool than the lease holds now,
                       // its limit included, needs no room. Any other waits for the MB it lacks
-                      // (TargetAllocation.growthOf): 0 MB under the 1g checkout limit holds 1024,
+                      // (TargetAllocation.growthOf): 0 MB under the 128m idle limit holds 128,
                       // so 100 MB resized to 0 grows.
-                      if (allocation.poolHoldAt(memoryMb) <= allocation.poolHoldOf(lease)) {
+                      int wanted = allocation.poolHoldAt(memoryMb);
+                      if (wanted > allocation.poolHoldOf(lease)) {
+                        requireFits(lease, wanted);
+                      }
+                      if (wanted <= allocation.poolHoldOf(lease)) {
                         applied[0] = lease.releaseUnits() != memoryMb;
                         lease.releaseMemory = memoryMb;
                         lease.releaseMemoryRequested = null;
@@ -545,10 +550,37 @@ public class Leases {
   }
 
   /**
+   * Refuses a growth to {@code wanted} MB its target's release memory can never hold (qits-3950):
+   * it would wait for ever. That is a setting to raise, not a wait. A request container also needs
+   * room beside the idle floor of its target's standing preparer, which never goes.
+   */
+  private void requireFits(Lease lease, int wanted) {
+    Target target = lease.targetId == null ? null : Target.findById(lease.targetId);
+    if (target == null) {
+      return;
+    }
+    int offered = target.maxReleaseMemory == null ? 0 : Math.max(0, target.maxReleaseMemory);
+    int floor = lease.preparer() ? 0 : allocation.poolHoldAt(0);
+    if (wanted + floor > offered) {
+      throw TargetRefusal.conflict(
+          TargetRefusal.RELEASE_MEMORY_NEVER_FITS,
+          "target "
+              + target.name
+              + " offers "
+              + offered
+              + " MB of release memory, less than the "
+              + wanted
+              + " MB asked"
+              + (floor > 0 ? " beside the " + floor + " MB its idle preparer holds" : "")
+              + ": it never runs there; raise the target's release memory");
+    }
+  }
+
+  /**
    * A target's standing release preparer (qits-3601), QUEUED and pinned there: a RELEASE lease of
    * {@code ownerApp} with role PREPARER, owner ref {@code preparer-<target id>}, no work key, 0 MB
-   * of release memory and {@code spec} as given (its limit is the preparer's fixed one). {@link
-   * ReleasePreparers} alone makes them.
+   * of release memory (it runs under the idle limit until its owner grows it for a command,
+   * qits-3950) and {@code spec} as given. {@link ReleasePreparers} alone makes them.
    *
    * @throws TargetRefusal 409 LEASE_EXISTS while that target still has one that has not ENDED
    */

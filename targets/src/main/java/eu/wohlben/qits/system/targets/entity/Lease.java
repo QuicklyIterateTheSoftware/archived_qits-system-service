@@ -62,8 +62,8 @@ public class Lease extends PanacheEntityBase implements CausedRow {
   public UUID targetId;
 
   /**
-   * The release memory a RELEASE lease takes, in MB (qits-3371); null on every other type. 0 is a
-   * checkout or dependency step: it takes none and runs under a small fixed limit.
+   * The release memory a RELEASE lease takes, in MB (qits-3371); null on every other type. 0 is
+   * idle: it runs under the small idle limit and holds that (qits-3950).
    */
   @Column(name = "release_memory")
   public Integer releaseMemory;

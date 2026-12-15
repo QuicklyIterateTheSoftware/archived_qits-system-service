@@ -74,7 +74,8 @@ public class WorkVolumes {
    *     for one that does not start with {@code rel-} (qits-3408); 409 {@link
    *     TargetRefusal#WORK_VOLUME_PURGING}
    *     while the volume is marked for purging; 409 {@link TargetRefusal#NO_RELEASE_TARGET} when no
-   *     available target offers release memory
+   *     available target offers release memory; 409 {@link TargetRefusal#RELEASE_TARGETS_BUSY} when
+   *     every one holds as many requests as it runs at once (qits-3950)
    */
   public Commissioned commission(String ownerApp, String workKey) {
     if (workKey == null || !Leases.WORK_KEY.matcher(workKey).matches()) {
@@ -109,6 +110,13 @@ public class WorkVolumes {
       return new Commissioned(existing, false);
     }
     UUID target = allocation.volumeTargetInTransaction();
+    if (target == null && allocation.anyReleaseTargetInTransaction()) {
+      // qits-3950: every target holds as many requests as it runs at once.
+      throw TargetRefusal.conflict(
+          TargetRefusal.RELEASE_TARGETS_BUSY,
+          "Every release target holds as many requests as it runs at once; asked again later,"
+              + " this one is placed once one of them ends");
+    }
     if (target == null) {
       throw TargetRefusal.conflict(
           TargetRefusal.NO_RELEASE_TARGET, "No available target offers release memory");

@@ -78,8 +78,8 @@ record SuiteTargetsConfig(String idpUrl, String clientId, String secret) impleme
       }
 
       @Override
-      public String preparerMemory() {
-        return "6144m";
+      public String idleMemory() {
+        return "128m";
       }
 
       @Override

@@ -86,7 +86,8 @@ public class WorkVolumeController {
       responseCode = "409",
       description =
           "WORK_VOLUME_PURGING: the volume is being purged; NO_RELEASE_TARGET: no available target"
-              + " offers release memory")
+              + " offers release memory; RELEASE_TARGETS_BUSY: every release target holds as many"
+              + " requests as it runs at once, so ask again later")
   public Response hold(@PathParam("workKey") String workKey) {
     String owner = owners.requireTenantOf(identity, SlotType.RELEASE);
     WorkVolumes.Commissioned held = volumes.commission(owner, workKey);

@@ -111,10 +111,10 @@ public class LeaseController {
               description =
                   "The MB of release memory a RELEASE lease takes (qits-3371); required on one,"
                       + " refused on any other type. Its container's memory limit becomes this many"
-                      + " MB. 0 is a checkout or dependency step: it runs under the fixed"
-                      + " qits.system.targets.release.checkout-memory limit and holds that much of"
-                      + " the target's release memory (qits-3950: a lease holds the larger of its MB"
-                      + " and its limit). On an"
+                      + " MB. 0 is idle: it runs under the small"
+                      + " qits.system.targets.release.idle-memory limit (128m) and holds that much"
+                      + " of the target's release memory (qits-3950: a lease holds the larger of its"
+                      + " MB and its limit); its owner grows it for each command. On an"
                       + " IMAGE_BUILD lease (qits-3886) it is what the build takes of the target's"
                       + " shared builder as well: absent or 0 is"
                       + " qits.system.targets.release.image-build-memory (4000), and the lease waits"
@@ -272,10 +272,12 @@ public class LeaseController {
   @Operation(
       operationId = "resizeLeaseMemory",
       summary =
-          "Resize a RELEASE lease's memory in place (qits-3601): a smaller size at once; a larger"
+          "Resize a RELEASE lease's memory in place, a request container's or a preparer's"
+              + " (qits-3601, qits-3950): a smaller size at once; a larger"
               + " one when its target's release memory has room, in the queue with the QUEUED"
-              + " RELEASE leases, while the lease keeps RUNNING with what it holds. The runner"
-              + " applies the new limit to the running container; it is never recreated for it")
+              + " RELEASE leases, oldest first, while the lease keeps RUNNING with what it holds."
+              + " The runner applies the new limit to the running container; it is never"
+              + " recreated for it")
   @APIResponse(
       responseCode = "200",
       description =
@@ -288,8 +290,9 @@ public class LeaseController {
   @APIResponse(
       responseCode = "409",
       description =
-          "NOT_A_RELEASE_LEASE; LEASE_IS_PREPARER: a preparer's memory is fixed;"
-              + " LEASE_NOT_RUNNING: the lease is past running")
+          "NOT_A_RELEASE_LEASE; RELEASE_MEMORY_NEVER_FITS: a growth larger than its"
+              + " target's whole release memory, which never runs there; LEASE_NOT_RUNNING: the"
+              + " lease is past running")
   public TargetViews.LeaseDto resizeMemory(@PathParam("id") String id, ResizeMemoryRequest request) {
     return TargetViews.view(
         leases.resize(

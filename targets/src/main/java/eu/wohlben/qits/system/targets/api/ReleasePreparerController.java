@@ -46,8 +46,9 @@ public class ReleasePreparerController {
       @Schema(
               description =
                   "LeaseSpec{image, env, user, limits} as a RELEASE lease's; its memory limit is"
-                      + " replaced by qits.system.targets.release.preparer-memory (6144m). Without"
-                      + " QITS_RELEASE_STEP the preparer is held open for commands",
+                      + " replaced by qits.system.targets.release.idle-memory (128m), and its owner"
+                      + " grows it for each command with PUT /leases/{id}/memory (qits-3950)."
+                      + " Without QITS_RELEASE_STEP the preparer is held open for commands",
               required = true)
           JsonNode spec) {}
 

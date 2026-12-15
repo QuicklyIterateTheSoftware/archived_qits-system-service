@@ -7,10 +7,10 @@
     "user": "1000",
     "image": "registry.qits.wohlben.eu/qits/build-images/maven:2026.1",
     "limits": {
-      "memory": "6144m"
+      "memory": "128m"
     }
   },
-  "specHash": "2e73792d369e0daa771a8914a571a8887c75c685c68a9f1de589dac14622e80f",
+  "specHash": "b9463cf5ccb8a6091e840c442444a130c359e7120a04bbdc756559b5cb88b270",
   "updatedAt": "2026-01-01T00:00:00Z",
   "leases": [
     {
@@ -33,10 +33,10 @@
         "user": "1000",
         "image": "registry.qits.wohlben.eu/qits/build-images/maven:2026.1",
         "limits": {
-          "memory": "6144m"
+          "memory": "128m"
         }
       },
-      "specHash": "2e73792d369e0daa771a8914a571a8887c75c685c68a9f1de589dac14622e80f",
+      "specHash": "b9463cf5ccb8a6091e840c442444a130c359e7120a04bbdc756559b5cb88b270",
       "adopt": null,
       "exitCode": null,
       "detail": null,

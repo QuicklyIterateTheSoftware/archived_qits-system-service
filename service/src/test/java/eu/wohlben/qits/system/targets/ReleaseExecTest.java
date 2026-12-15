@@ -645,9 +645,9 @@ class ReleaseExecTest {
     offer(target, 4000);
     connect();
     UUID big = running(2400, "rel-rr-1");
-    // qits-3950: a 0 MB lease holds its 1g checkout limit, 1024 MB, so 576 are free.
+    // qits-3950: a 0 MB lease holds its 128m idle limit, so 1472 are free.
     UUID small = running(0, "rel-rr-2");
-    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(3424));
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(2528));
     resize(small, 2000)
         .then()
         .statusCode(200)
@@ -656,7 +656,7 @@ class ReleaseExecTest {
         .body("releaseMemoryRequested", equalTo(2000));
     await(
         () -> String.valueOf(TargetRows.reload(small).detail).startsWith("waits to grow to 2000 MB"),
-        "the growth waits for the 976 MB it lacks");
+        "the growth waits for the 1872 MB it lacks");
     resize(small, 2100).then().statusCode(200).body("releaseMemoryRequested", equalTo(2100));
     resize(small, 2000).then().statusCode(200).body("releaseMemoryRequested", equalTo(2000));
     resize(big, 1500).then().statusCode(200).body("releaseMemory", equalTo(1500)).body("releaseMemoryRequested", nullValue());
@@ -680,37 +680,37 @@ class ReleaseExecTest {
   }
 
   @Test
-  void aShrinkDropsAWaitingGrowthAndAZeroLeaseGetsTheCheckoutLimit() throws Exception {
+  void aShrinkDropsAWaitingGrowthAndAZeroLeaseGetsTheIdleLimit() throws Exception {
     offer(target, 4000);
     connect();
     running(2000, "rel-rr-1");
     UUID small = running(1500, "rel-rr-2");
     resize(small, 2600).then().statusCode(200).body("releaseMemoryRequested", equalTo(2600));
     await(() -> String.valueOf(TargetRows.reload(small).detail).startsWith("waits to grow"), "the growth waits");
-    // 0 MB holds its 1g limit, 1024 MB: less than the 1500 it holds, so at once.
+    // 0 MB holds its 128m idle limit: less than the 1500 it holds, so at once.
     resize(small, 0).then().statusCode(200).body("releaseMemory", equalTo(0)).body("releaseMemoryRequested", nullValue());
     assertNull(TargetRows.reload(small).detail);
     runner.await(
         Estate.class,
-        e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(small.toString()) && "1g".equals(l.memory())));
+        e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(small.toString()) && "128m".equals(l.memory())));
   }
 
   @Test
   void aResizeToZeroThatRaisesTheLimitWaitsForRoom() throws Exception {
-    // qits-3950: 100 MB resized to 0 runs under the 1g checkout limit, so it grows by 924 MB.
+    // qits-3950: 50 MB resized to 0 runs under the 128m idle limit, so it grows by 78 MB.
     offer(target, 1000);
     connect();
-    running(800, "rel-rr-1");
-    UUID tiny = running(100, "rel-rr-2");
+    running(900, "rel-rr-1");
+    UUID tiny = running(50, "rel-rr-2");
     resize(tiny, 0)
         .then()
         .statusCode(200)
-        .body("releaseMemory", equalTo(100))
+        .body("releaseMemory", equalTo(50))
         .body("releaseMemoryRequested", equalTo(0));
     await(
-        () -> String.valueOf(TargetRows.reload(tiny).detail).startsWith("waits to grow to 1024 MB"),
+        () -> String.valueOf(TargetRows.reload(tiny).detail).startsWith("waits to grow to 128 MB"),
         "the growth waits");
-    resize(tiny, 50).then().statusCode(200).body("releaseMemory", equalTo(50)).body("releaseMemoryRequested", nullValue());
+    resize(tiny, 20).then().statusCode(200).body("releaseMemory", equalTo(20)).body("releaseMemoryRequested", nullValue());
   }
 
   @Test
@@ -720,6 +720,65 @@ class ReleaseExecTest {
     offer(target, 0);
     resize(queued, 300).then().statusCode(200).body("state", equalTo("QUEUED")).body("releaseMemory", equalTo(300));
     assertTrue(TargetRows.reload(queued).spec.contains("300m"), TargetRows.reload(queued).spec);
+  }
+
+  @Test
+  void growthsAreGrantedOldestFirstAndASmallOneNeverPassesABigOne() throws Exception {
+    // qits-3950: the workstation's 10000 MB, a 6000 MB command running.
+    offer(target, 10000);
+    connect();
+    UUID running = running(6000, "rel-rr-1");
+    UUID big = running(0, "rel-rr-2");
+    UUID small = running(0, "rel-rr-3");
+    resize(big, 6000).then().statusCode(200).body("releaseMemoryRequested", equalTo(6000));
+    await(() -> String.valueOf(TargetRows.reload(big).detail).startsWith("waits to grow"), "the big one waits");
+    Thread.sleep(5);
+    resize(small, 1000).then().statusCode(200).body("releaseMemoryRequested", equalTo(1000));
+    allocation.pass();
+    // 3744 MB are free, enough for the small one, but they go to the big one asked first.
+    await(
+        () ->
+            String.valueOf(TargetRows.reload(small).detail)
+                .equals(
+                    "waits to grow to 1000 MB of release memory: target lab has 3744 of 10000 MB of"
+                        + " release memory free, but 5872 MB of it go first to what was asked"
+                        + " before; this waits for 872"),
+        "the small one waits behind the big one");
+    assertEquals(0, TargetRows.reload(small).releaseMemory);
+    // The running command ends: its memory goes back, and both are granted, oldest first.
+    resize(running, 0).then().statusCode(200);
+    await(() -> Integer.valueOf(6000).equals(TargetRows.reload(big).releaseMemory), "the big one grows");
+    await(() -> Integer.valueOf(1000).equals(TargetRows.reload(small).releaseMemory), "then the small one");
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(128 + 6000 + 1000));
+  }
+
+  @Test
+  void onTheLaptopACheckoutRunsBesideASixGigabyteStepAndFourteenNeverFit() throws Exception {
+    // qits-3950: qits-laptop's 13000 MB, its preparer and a request's container idle.
+    offer(target, 13000);
+    connect();
+    UUID preparer = preparerLease();
+    UUID container = running(0, "rel-rr-1");
+    UUID other = running(0, "rel-rr-2");
+    resize(container, 6000).then().statusCode(200);
+    resize(preparer, 1000).then().statusCode(200);
+    await(
+        () ->
+            Integer.valueOf(6000).equals(TargetRows.reload(container).releaseMemory)
+                && Integer.valueOf(1000).equals(TargetRows.reload(preparer).releaseMemory),
+        "the 6000 MB step and the checkout run together");
+    resize(other, 14000)
+        .then()
+        .statusCode(409)
+        .body("code", equalTo("RELEASE_MEMORY_NEVER_FITS"))
+        .body("message", equalTo(
+            "target lab offers 13000 MB of release memory, less than the 14000 MB asked beside the"
+                + " 128 MB its idle preparer holds: it never runs there; raise the target's release"
+                + " memory"));
+    Lease refused = TargetRows.reload(other);
+    assertEquals(0, refused.releaseMemory);
+    assertNull(refused.releaseMemoryRequested, "a refused growth waits for nothing");
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(7128));
   }
 
   @Test
@@ -736,7 +795,8 @@ class ReleaseExecTest {
     TargetRows.lease(exited, SlotType.RELEASE, "qits-release", "x-1", LeaseState.EXITED, target);
     resize(exited, 1).then().statusCode(409).body("code", equalTo("LEASE_NOT_RUNNING"));
     UUID preparer = preparerLease();
-    resize(preparer, 1).then().statusCode(409).body("code", equalTo("LEASE_IS_PREPARER"));
+    // qits-3950: a preparer is resized like a request container; only its spec is the door's.
+    resize(preparer, 1).then().statusCode(200).body("releaseMemory", equalTo(1));
     release()
         .contentType("application/json")
         .body("{\"spec\":{\"image\":\"" + IMAGE + "\"}}")
@@ -783,7 +843,7 @@ class ReleaseExecTest {
         .then()
         .statusCode(200)
         .body("ownerApp", equalTo("qits-release"))
-        .body("spec.limits.memory", equalTo("6144m"))
+        .body("spec.limits.memory", equalTo("128m"))
         .body("spec.env.QITS_TOKEN", equalTo("<redacted>"))
         .body("leases", hasSize(1))
         .body("leases[0].role", equalTo("PREPARER"))
@@ -791,24 +851,36 @@ class ReleaseExecTest {
         .body("leases[0].releaseMemory", equalTo(0));
     connect();
     UUID lease = UUID.fromString(release().get(PREPARER).path("leases[0].id"));
-    // qits-3950: the preparer holds its 6144m limit of the pool; 1000 MB never holds it.
-    await(
-        () ->
-            ("target lab offers 1000 MB of release memory, less than the 6144 MB this lease holds:"
-                    + " it never fits there")
-                .equals(TargetRows.reload(lease).detail),
-        "the preparer says why it waits");
-    assertEquals(LeaseState.QUEUED, TargetRows.reload(lease).state);
-    offer(target, 8000);
+    // qits-3950: the preparer has no standing budget. Idle, it holds its 128m limit, so even a
+    // target that offers 1000 MB takes it.
     allocation.pass();
     await(() -> TargetRows.reload(lease).state == LeaseState.GRANTED, "the preparer is granted");
-    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(6144));
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(128));
     Estate estate =
         runner.await(Estate.class, e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(lease.toString())));
     var entry = estate.leases().stream().filter(l -> l.leaseId().equals(lease.toString())).findFirst().orElseThrow();
     assertEquals("PREPARER", entry.role());
-    assertNull(entry.memory());
-    assertTrue(entry.spec().toString().contains("6144m"), entry.spec().toString());
+    assertEquals("128m", entry.memory());
+    // It grows for a command and shrinks after, as a request's container does.
+    resize(lease, 900).then().statusCode(200);
+    await(() -> Integer.valueOf(900).equals(TargetRows.reload(lease).releaseMemory), "the preparer grows");
+    runner.await(
+        Estate.class,
+        e -> e.leases().stream().anyMatch(l -> l.leaseId().equals(lease.toString()) && "900m".equals(l.memory())));
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(900));
+    resize(lease, 0).then().statusCode(200).body("releaseMemory", equalTo(0));
+    operator().get("/system/api/targets/" + target).then().body("releaseMemory.used", equalTo(128));
+    // A command larger than the whole budget never runs there: refused, not queued.
+    resize(lease, 1500)
+        .then()
+        .statusCode(409)
+        .body("code", equalTo("RELEASE_MEMORY_NEVER_FITS"))
+        .body(
+            "message",
+            equalTo(
+                "target lab offers 1000 MB of release memory, less than the 1500 MB asked: it never"
+                    + " runs there; raise the target's release memory"));
+    assertNull(TargetRows.reload(lease).releaseMemoryRequested);
     assertEquals(0, preparers.reconcile().make().size());
     given().header("Authorization", ContractBearers.bearer("an-agent", "qits:agent")).get(PREPARER).then().statusCode(200);
 

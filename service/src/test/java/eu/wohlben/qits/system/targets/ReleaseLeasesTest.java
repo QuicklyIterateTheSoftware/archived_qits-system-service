@@ -289,28 +289,27 @@ class ReleaseLeasesTest {
   }
 
   /**
-   * qits-3950: a 0 MB lease runs under the fixed checkout limit and holds that limit of the pool,
-   * and nothing of the memory beside it. The target's view, the capacity read and placement read
-   * the same figure.
+   * qits-3950: a 0 MB lease is idle: it runs under the 128m idle limit and holds that of the pool,
+   * and nothing of the memory beside it; every read says so.
    */
   @Test
-  void checkoutWorkHoldsItsFixedLimitOfThePoolAndEveryReadSaysSo() throws Exception {
+  void anIdleLeaseHoldsTheIdleLimitOfThePoolAndEveryReadSaysSo() throws Exception {
     UUID target = connectedLab();
     offer(target, "8000").then().statusCode(200);
     hold("rel-rr-2").then().statusCode(201);
-    UUID most = build("rel-rr-2-build", "rel-rr-2", 6976);
+    UUID most = build("rel-rr-2-build", "rel-rr-2", 7872);
     allocation.pass();
     assertEquals(LeaseState.GRANTED, TargetRows.reload(most).state);
 
-    UUID checkout = build("rel-rr-2-checkout", "rel-rr-2", 0);
+    UUID idle = build("rel-rr-2-c1", "rel-rr-2", 0);
     allocation.pass();
-    assertEquals(LeaseState.GRANTED, TargetRows.reload(checkout).state);
-    assertEquals(target, TargetRows.reload(checkout).targetId);
+    assertEquals(LeaseState.GRANTED, TargetRows.reload(idle).state);
+    assertEquals(target, TargetRows.reload(idle).targetId);
     service("dev-qits-release")
-        .get(LEASES + "/" + checkout)
+        .get(LEASES + "/" + idle)
         .then()
         .body("releaseMemory", equalTo(0))
-        .body("spec.limits.memory", equalTo("1g"));
+        .body("spec.limits.memory", equalTo("128m"));
     admin()
         .get(TARGETS + "/" + target)
         .then()
@@ -323,12 +322,12 @@ class ReleaseLeasesTest {
         .body("held", equalTo(8000))
         .body("grantable", equalTo(0));
 
-    // The pool is full, so the next checkout waits, though the memory beside it is all free.
-    UUID next = build("rel-rr-2-checkout-2", "rel-rr-2", 0);
+    // The pool is full, so the next one waits, though the memory beside it is all free.
+    UUID next = build("rel-rr-2-c2", "rel-rr-2", 0);
     allocation.pass();
     assertEquals(LeaseState.QUEUED, TargetRows.reload(next).state);
     assertEquals(
-        "target lab has 0 of 8000 MB of release memory free, not 1024",
+        "target lab has 0 of 8000 MB of release memory free, not 128",
         TargetRows.reload(next).detail);
   }
 
@@ -356,6 +355,14 @@ class ReleaseLeasesTest {
       hold("rel-rr-b").then().statusCode(201).body("targetId", equalTo(beta.toString()));
       hold("rel-rr-c").then().statusCode(201).body("targetId", equalTo(alpha.toString()));
       hold("rel-rr-d").then().statusCode(201).body("targetId", equalTo(beta.toString()));
+      // 8000 MB runs two 4000 MB builds at once: each lab holds two requests, the fifth waits
+      hold("rel-rr-e")
+          .then()
+          .statusCode(409)
+          .body("code", equalTo("RELEASE_TARGETS_BUSY"));
+      // one ends, and the waiting one takes its place
+      service("dev-qits-release").delete(VOLUMES + "/rel-rr-b").then().statusCode(202);
+      hold("rel-rr-e").then().statusCode(201).body("targetId", equalTo(beta.toString()));
     } finally {
       second.close();
     }

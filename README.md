@@ -169,9 +169,11 @@ MB lease on an 8000 MB target leaves 4000. RELEASE takes no slot and has no rese
 sign-in; it goes to the available target with the most free release MB. The offer is held back from
 the target's memory capacity like the node reserve (`TargetAllocation.capacityOf`), so the other
 types never use it; a RELEASE lease with MB is charged to the offer only, never to the memory
-conjunct, so nothing is charged twice. Its container limit is set to `<MB>m`. A RELEASE lease of 0 MB
-is a checkout or dependency step: it takes nothing from the offer, runs under the fixed
-`release.checkout-memory` (1g), and that limit is charged to the memory conjunct like any lease's.
+conjunct, so nothing is charged twice. Its container limit is set to `<MB>m`. The offer is the one
+budget for all release work there (qits-3950): a RELEASE lease of 0 MB, a request container or a
+preparer with no command running, runs under `release.idle-memory` (128m) and holds that of the
+offer; its owner grows it for each command (`PUT /leases/{id}/memory`) and gives it back after.
+Asks on one target are granted oldest first; one larger than the whole offer is refused.
 An IMAGE_BUILD lease takes MB from the same offer, and its build runs in the target's one shared
 buildkitd, so it is also held by the builder (qits-3886): it fits only while the target's other
 occupying IMAGE_BUILD leases' MB plus its own stay within `builderMemoryBytes` in MB, or no image
@@ -686,7 +688,8 @@ under it — so the landing app's apex can dial the socket while a foreign page 
 The targets module's keys are `qits.system.targets.*`, defaulted in
 `targets/src/main/resources/META-INF/microprofile-config.properties`: `tenants.<app>`,
 `slot-images.{ci,workspace,desk,agent,release}` (release: any `qits/build-images` repository),
-`release.checkout-memory=1g` (qits-3371: the limit of a 0 MB RELEASE lease),
+`release.idle-memory=128m` (qits-3950: the limit of a 0 MB RELEASE lease),
+`release.checkout-memory=1g` (an IMAGE_BUILD lease's client container),
 `release.image-build-memory=4000` (qits-3886: the MB of an IMAGE_BUILD lease that names none), `probe-image` (optional: the probe runs the newest WORKSPACE,
 else DESK, else AGENT, lease's image first), `node-mirror-image` (optional, qits-3003: an override of
 the node mirror's full image; unset is the pinned `MirrorNodeImage.VERSION`, qits-3010), `registry-mirrors.{registry-hosts,mirror-hosts,
