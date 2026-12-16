@@ -1218,6 +1218,23 @@ class ReleaseAllocatorTest {
     assertEquals(3, granted(SlotAllocator.allocate(List.of(learned), learnedBuilds)));
   }
 
+  /**
+   * qits-4019: how many more requests a target takes is the admission check asked once more for
+   * each, so it is bounded by the count, by memory and by busy CPUs exactly as a hold is.
+   */
+  @Test
+  void requestsTakenAsksTheAdmissionCheckOnceMoreForEach() {
+    SlotAllocator.Cpu laptopCpu = new SlotAllocator.Cpu(12, 0.5);
+    assertEquals(3, SlotAllocator.requestsTaken(13000, laptopCpu, List.of(), 4000, 3));
+    assertEquals(1, SlotAllocator.requestsTaken(13000, laptopCpu, List.of(4000, 4000), 4000, 3));
+    assertEquals(0, SlotAllocator.requestsTaken(13000, laptopCpu, List.of(12000, 500), 4000, 3));
+    assertEquals(4, SlotAllocator.requestsTaken(32000, IDLE_24, List.of(1000, 1000), 1000, 6));
+    assertEquals(2, SlotAllocator.requestsTaken(8000, IDLE_24, List.of(), 4000, 6), "memory");
+    assertEquals(0, SlotAllocator.requestsTaken(32000, BUSY_24, List.of(), 1000, 6), "busy CPUs");
+    assertEquals(0, SlotAllocator.requestsTaken(0, IDLE_24, List.of(), 1000, 6), "no pool");
+    assertEquals(1, SlotAllocator.requestsTaken(2000, IDLE_24, List.of(), 6000, 3), "one always");
+  }
+
   @Test
   void aNodeTakesMoreRequestsAsTheyLearnToHoldLess() {
     List<Integer> ten = new ArrayList<>();

@@ -1607,8 +1607,14 @@ components:
           type: integer
           format: int32
           description: "How many release requests the target holds provisioned now\
-            \ (qits-3950, qits-4019): the count requestsAtOnce bounds, so requestsAtOnce\
-            \ less this is how many more requests it is given"
+            \ (qits-3950, qits-4019): the count requestsAtOnce bounds"
+        requestsFree:
+          type: integer
+          format: int32
+          description: "How many more release requests placement gives the target\
+            \ now (qits-4019): the same check that admits a request to it, asked once\
+            \ more for each, so never more than requestsAtOnce less provisioned, and\
+            \ fewer while its memory or its CPUs say no"
     TargetSignIn:
       type: object
       properties:

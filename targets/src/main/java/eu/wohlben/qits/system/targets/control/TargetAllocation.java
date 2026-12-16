@@ -947,10 +947,7 @@ public class TargetAllocation {
     Map<UUID, Integer> provisioned = new HashMap<>();
     Map<UUID, Integer> concurrency = new HashMap<>();
     for (Target row : rows) {
-      List<Integer> held = new ArrayList<>();
-      for (WorkVolume volume : volumes.getOrDefault(row.id, List.of())) {
-        held.add(volume.peakReleaseMemory > idle ? volume.peakReleaseMemory : estimate);
-      }
+      List<Integer> held = heldOf(volumes.getOrDefault(row.id, List.of()), idle, estimate);
       provisioned.put(row.id, held.size());
       // qits-3977: never more requests than it builds at once; qits-4005: by memory and cores, not
       // the shared builder's width.
@@ -1014,6 +1011,43 @@ public class TargetAllocation {
   public int requestsAtOnce(Target target) {
     return QuarkusTransaction.requiringNew()
         .call(() -> requestsAtOnce(target, requestEstimateInTransaction()));
+  }
+
+  /**
+   * What each of {@code volumes} is expected to hold (qits-3958): its learned peak, else {@code
+   * estimate}. Placement and {@link #requestsFree} read it alike.
+   */
+  private static List<Integer> heldOf(List<WorkVolume> volumes, int idle, int estimate) {
+    List<Integer> held = new ArrayList<>();
+    for (WorkVolume volume : volumes) {
+      held.add(volume.peakReleaseMemory > idle ? volume.peakReleaseMemory : estimate);
+    }
+    return held;
+  }
+
+  /**
+   * How many more release requests placement gives {@code target} now, in its own transaction
+   * (qits-4019): {@link SlotAllocator#requestsTaken}, the check {@link #volumeTargetInTransaction}
+   * admits a request by, over the same provisioned volumes, estimate and {@code requestsAtOnce}. The
+   * target view's {@code releaseMemory.requestsFree}, so a reader never re-derives it.
+   */
+  public int requestsFree(Target target) {
+    return QuarkusTransaction.requiringNew()
+        .call(
+            () -> {
+              int estimate = requestEstimateInTransaction();
+              List<Integer> held =
+                  heldOf(
+                      provisionedVolumesInTransaction().getOrDefault(target.id, List.of()),
+                      poolHoldAt(0),
+                      estimate);
+              return SlotAllocator.requestsTaken(
+                  target.maxReleaseMemory == null ? 0 : target.maxReleaseMemory,
+                  SlotAllocator.Cpu.of(target.cpuCount, target.cpuLoad),
+                  held,
+                  estimate,
+                  requestsAtOnce(target, estimate));
+            });
   }
 
   /**

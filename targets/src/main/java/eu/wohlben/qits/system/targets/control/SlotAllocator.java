@@ -1295,6 +1295,25 @@ public final class SlotAllocator {
   }
 
   /**
+   * How many more release requests a target takes now (qits-4019): {@link
+   * #takesAnotherRequest(int, Cpu, List, int, Integer)} asked again with one more request at {@code
+   * estimate} MB each time it says yes. The figure a reader such as qits-maintenance's bump dispatch
+   * takes room by, so it never counts room placement would not give.
+   */
+  public static int requestsTaken(
+      int poolMb, Cpu cpu, List<Integer> held, int estimate, Integer builds) {
+    List<Integer> more = new ArrayList<>(held);
+    int taken = 0;
+    // A bound for a check that never says no (no count, nothing to fill the pool): not reached by
+    // any target with a requestsAtOnce.
+    while (taken < 1000 && takesAnotherRequest(poolMb, cpu, more, estimate, builds)) {
+      more.add(Math.max(0, estimate));
+      taken++;
+    }
+    return taken;
+  }
+
+  /**
    * How many release requests a node builds at once, so how many it is given (qits-4005). Since
    * qits-3959 each request builds its images in its own container, so the shared builder's width
    * does not bound this: memory and cores do. It is {@code poolMb} over {@code estimateMb} (a

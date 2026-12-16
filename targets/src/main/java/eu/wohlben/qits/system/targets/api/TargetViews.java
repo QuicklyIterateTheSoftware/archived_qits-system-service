@@ -339,9 +339,15 @@ public class TargetViews {
       @Schema(
               description =
                   "How many release requests the target holds provisioned now (qits-3950,"
-                      + " qits-4019): the count requestsAtOnce bounds, so requestsAtOnce less this"
-                      + " is how many more requests it is given")
-          int provisioned) {
+                      + " qits-4019): the count requestsAtOnce bounds")
+          int provisioned,
+      @Schema(
+              description =
+                  "How many more release requests placement gives the target now (qits-4019):"
+                      + " the same check that admits a request to it, asked once more for each, so"
+                      + " never more than requestsAtOnce less provisioned, and fewer while its"
+                      + " memory or its CPUs say no")
+          int requestsFree) {
 
     /** {@code target}'s release memory as placement reads it; null when it offers none. */
     static ReleaseMemory of(Target target, TargetAllocation allocation) {
@@ -355,7 +361,8 @@ public class TargetViews {
           used,
           Math.max(0, total - used),
           allocation.requestsAtOnce(target),
-          allocation.provisioned(target.id));
+          allocation.provisioned(target.id),
+          allocation.requestsFree(target));
     }
   }
 

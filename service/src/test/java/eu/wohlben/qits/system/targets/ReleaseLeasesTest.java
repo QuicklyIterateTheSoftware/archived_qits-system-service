@@ -232,7 +232,8 @@ class ReleaseLeasesTest {
         .body("releaseMemory.used", equalTo(0))
         .body("releaseMemory.free", equalTo(8000))
         .body("releaseMemory.requestsAtOnce", equalTo(2))
-        .body("releaseMemory.provisioned", equalTo(0));
+        .body("releaseMemory.provisioned", equalTo(0))
+        .body("releaseMemory.requestsFree", equalTo(2));
     assertEquals(8000, TargetRows.reloadTarget(target).maxReleaseMemory);
     offer(target, "null").then().statusCode(200).body("releaseMemory", nullValue());
     assertNull(TargetRows.reloadTarget(target).maxReleaseMemory);
@@ -540,12 +541,15 @@ class ReleaseLeasesTest {
     // no request has ended yet: the declared image-build memory, 4000 MB, sizes them
     admin().get(TARGETS + "/" + laptop).then().statusCode(200)
         .body("releaseMemory.requestsAtOnce", equalTo(3))
-        .body("releaseMemory.provisioned", equalTo(0));
+        .body("releaseMemory.provisioned", equalTo(0))
+        .body("releaseMemory.requestsFree", equalTo(3));
     hold("rel-rr-1").then().statusCode(201);
     hold("rel-rr-2").then().statusCode(201);
-    // qits-4019: the two it holds are what requestsAtOnce bounds, and what qits-maintenance reads
+    // qits-4019: the two it holds are what requestsAtOnce bounds; requestsFree, what qits-maintenance
+    // reads, is what a hold is admitted by, here and at every step below
     admin().get(TARGETS + "/" + laptop).then().statusCode(200)
-        .body("releaseMemory.provisioned", equalTo(2));
+        .body("releaseMemory.provisioned", equalTo(2))
+        .body("releaseMemory.requestsFree", equalTo(1));
     // one live request learned a heavy step: the count stays
     peak("rel-rr-1", 12000);
     peak("rel-rr-2", 500);
@@ -554,9 +558,15 @@ class ReleaseLeasesTest {
     admin().get(TARGETS + "/usage").then().statusCode(200)
         .body("targets[0].releaseMemory.requestsAtOnce", equalTo(3));
     // but what the live ones hold is still summed: 12000 + 500 + 4000 > 13000, so no third
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsFree", equalTo(0));
     hold("rel-rr-3").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
     peak("rel-rr-1", 3000);
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsFree", equalTo(1));
     hold("rel-rr-3").then().statusCode(201).body("targetId", equalTo(laptop.toString()));
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsFree", equalTo(0));
     hold("rel-rr-4").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
     // the requests end: their peaks are kept after their volumes go
     for (String key : List.of("rel-rr-1", "rel-rr-2", "rel-rr-3")) {

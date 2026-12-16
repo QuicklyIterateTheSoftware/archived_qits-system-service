@@ -23,7 +23,8 @@
         "used": 4000,
         "free": 4000,
         "requestsAtOnce": 2,
-        "provisioned": 1
+        "provisioned": 1,
+        "requestsFree": 1
       },
       "leases": {
         "running": 1,
