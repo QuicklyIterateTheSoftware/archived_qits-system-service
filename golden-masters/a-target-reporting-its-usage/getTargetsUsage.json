@@ -22,7 +22,8 @@
         "total": 8000,
         "used": 4000,
         "free": 4000,
-        "requestsAtOnce": 2
+        "requestsAtOnce": 2,
+        "provisioned": 1
       },
       "leases": {
         "running": 1,

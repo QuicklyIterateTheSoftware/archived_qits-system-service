@@ -231,7 +231,8 @@ class ReleaseLeasesTest {
         .body("releaseMemory.total", equalTo(8000))
         .body("releaseMemory.used", equalTo(0))
         .body("releaseMemory.free", equalTo(8000))
-        .body("releaseMemory.requestsAtOnce", equalTo(2));
+        .body("releaseMemory.requestsAtOnce", equalTo(2))
+        .body("releaseMemory.provisioned", equalTo(0));
     assertEquals(8000, TargetRows.reloadTarget(target).maxReleaseMemory);
     offer(target, "null").then().statusCode(200).body("releaseMemory", nullValue());
     assertNull(TargetRows.reloadTarget(target).maxReleaseMemory);
@@ -538,9 +539,13 @@ class ReleaseLeasesTest {
     width(laptop, 1);
     // no request has ended yet: the declared image-build memory, 4000 MB, sizes them
     admin().get(TARGETS + "/" + laptop).then().statusCode(200)
-        .body("releaseMemory.requestsAtOnce", equalTo(3));
+        .body("releaseMemory.requestsAtOnce", equalTo(3))
+        .body("releaseMemory.provisioned", equalTo(0));
     hold("rel-rr-1").then().statusCode(201);
     hold("rel-rr-2").then().statusCode(201);
+    // qits-4019: the two it holds are what requestsAtOnce bounds, and what qits-maintenance reads
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.provisioned", equalTo(2));
     // one live request learned a heavy step: the count stays
     peak("rel-rr-1", 12000);
     peak("rel-rr-2", 500);

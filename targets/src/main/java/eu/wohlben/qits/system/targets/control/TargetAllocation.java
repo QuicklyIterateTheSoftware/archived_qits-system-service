@@ -1017,6 +1017,16 @@ public class TargetAllocation {
   }
 
   /**
+   * How many release requests {@code targetId} holds provisioned now, in its own transaction
+   * (qits-4019): {@link #provisionedInTransaction()} for one target, the target view's {@code
+   * releaseMemory.provisioned}, the count {@code requestsAtOnce} bounds.
+   */
+  public int provisioned(UUID targetId) {
+    return QuarkusTransaction.requiringNew()
+        .call(() -> provisionedInTransaction().getOrDefault(targetId, 0));
+  }
+
+  /**
    * The release requests each target holds provisioned (qits-3950): its release volumes, not being
    * purged, that a live lease mounts, or that no lease ever mounted and were held less than {@code
    * release.provision-grace} ago (its container on the way). A request whose container ended at a

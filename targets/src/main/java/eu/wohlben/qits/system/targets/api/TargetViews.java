@@ -335,7 +335,13 @@ public class TargetViews {
                       + " 75th percentile of the peaks of the newest 20 ended release requests, each"
                       + " missing one at release.image-build-memory), at most its CPU cores over"
                       + " release.cores-per-build, at least 1")
-          int requestsAtOnce) {
+          int requestsAtOnce,
+      @Schema(
+              description =
+                  "How many release requests the target holds provisioned now (qits-3950,"
+                      + " qits-4019): the count requestsAtOnce bounds, so requestsAtOnce less this"
+                      + " is how many more requests it is given")
+          int provisioned) {
 
     /** {@code target}'s release memory as placement reads it; null when it offers none. */
     static ReleaseMemory of(Target target, TargetAllocation allocation) {
@@ -345,7 +351,11 @@ public class TargetViews {
       int total = target.maxReleaseMemory;
       int used = allocation.releaseUsed(target.id);
       return new ReleaseMemory(
-          total, used, Math.max(0, total - used), allocation.requestsAtOnce(target));
+          total,
+          used,
+          Math.max(0, total - used),
+          allocation.requestsAtOnce(target),
+          allocation.provisioned(target.id));
     }
   }
 

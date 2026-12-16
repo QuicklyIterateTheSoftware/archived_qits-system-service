@@ -1603,6 +1603,12 @@ components:
             \ the 75th percentile of the peaks of the newest 20 ended release requests,\
             \ each missing one at release.image-build-memory), at most its CPU cores\
             \ over release.cores-per-build, at least 1"
+        provisioned:
+          type: integer
+          format: int32
+          description: "How many release requests the target holds provisioned now\
+            \ (qits-3950, qits-4019): the count requestsAtOnce bounds, so requestsAtOnce\
+            \ less this is how many more requests it is given"
     TargetSignIn:
       type: object
       properties:
@@ -4572,4 +4578,4 @@ paths:
         - qits:system
 info:
   title: qits-platform-system API
-  version: 2026.1216.173227
+  version: 2026.1216.190933
