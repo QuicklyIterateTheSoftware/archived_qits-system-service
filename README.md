@@ -410,7 +410,8 @@ names all three options. `qits targets reset-mirror` asks it from the CLI.
     GET    /system/api/leases[/{id}]                 listLeases / getLease; a service sees its own; no ENDED without state=ENDED
     PUT    /system/api/leases/{id}/spec              replaceLeaseSpec: a roll
     DELETE /system/api/leases/{id}[?reason=]         endLease: ENDING, then ENDED; operators end any
-    PUT    /system/api/work-volumes/{workKey}        holdWorkVolume: a RELEASE tenant's, no lease; 201, or 200 when held
+    PUT    /system/api/work-volumes/{workKey}?targetId=&force=
+                                                     holdWorkVolume: a RELEASE tenant's, no lease; 201, or 200 when held
     DELETE /system/api/work-volumes/{workKey}        purgeWorkVolume: the caller's own; 202
     GET    /system/api/work-volumes?ownerApp=&targetId=   listWorkVolumes: operators, every owner's
     DELETE /system/api/work-volumes/{ownerApp}/{workKey}  purgeWorkVolumeAsOperator: any owner's; audited

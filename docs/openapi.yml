@@ -4534,8 +4534,10 @@ paths:
         \ tenant's volume for a release request, kept until the caller purges it.\
         \ Placed on the available target with the most free release memory; every\
         \ lease of that work is pinned there. An existing volume is answered as it\
-        \ is. With targetId (qits-3964) a new volume goes on that target, whatever\
-        \ its load: the owner moves its work to a target with room"
+        \ is. With targetId (qits-3964) a new volume goes on that target: the owner\
+        \ moves its work to a target with room. The target takes it only while it\
+        \ takes one more request, the bound a new request is placed by (qits-4022);\
+        \ with force as well, whatever its load: a person chose it"
       operationId: holdWorkVolume
       parameters:
       - name: workKey
@@ -4543,6 +4545,13 @@ paths:
         required: true
         schema:
           type: string
+      - description: "With targetId: hold it there even when the target holds as many\
+          \ requests as it builds at once (qits-4022), a move a person asked for by\
+          \ name"
+        name: force
+        in: query
+        schema:
+          type: boolean
       - description: "The target a new volume goes on (its UUID, qits-3964); none\
           \ places it on the least loaded one"
         name: targetId
@@ -4574,7 +4583,8 @@ paths:
             \ RELEASE_TARGETS_BUSY: every release target holds as many requests as\
             \ it runs at once, so ask again later; RELEASE_TARGET_UNAVAILABLE: the\
             \ target named is unknown, not available, offers no release memory or\
-            \ still holds the request's lost volume (qits-3964)"
+            \ still holds the request's lost volume (qits-3964), or, without force,\
+            \ holds as many requests as it builds at once (qits-4022)"
         "401":
           description: Not Authorized
       tags:

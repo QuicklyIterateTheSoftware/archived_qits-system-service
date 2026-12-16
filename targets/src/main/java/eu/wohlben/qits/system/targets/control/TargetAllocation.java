@@ -949,14 +949,7 @@ public class TargetAllocation {
     for (Target row : rows) {
       List<Integer> held = heldOf(volumes.getOrDefault(row.id, List.of()), idle, estimate);
       provisioned.put(row.id, held.size());
-      // qits-3977: never more requests than it builds at once; qits-4005: by memory and cores, not
-      // the shared builder's width.
-      if (!SlotAllocator.takesAnotherRequest(
-          row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
-          SlotAllocator.Cpu.of(row.cpuCount, row.cpuLoad),
-          held,
-          estimate,
-          requestsAtOnce(row, estimate))) {
+      if (!takesAnotherRequest(row, held, estimate)) {
         concurrency.put(row.id, held.size());
       }
     }
@@ -1011,6 +1004,40 @@ public class TargetAllocation {
   public int requestsAtOnce(Target target) {
     return QuarkusTransaction.requiringNew()
         .call(() -> requestsAtOnce(target, requestEstimateInTransaction()));
+  }
+
+  /**
+   * Whether {@code row} takes one more release request, holding {@code held} (qits-3977, qits-4005):
+   * never more requests than it builds at once, and fewer while its memory or its CPUs say no. The
+   * one check every placement of a request on a target passes, a move's too (qits-4022).
+   */
+  private boolean takesAnotherRequest(Target row, List<Integer> held, int estimate) {
+    return SlotAllocator.takesAnotherRequest(
+        row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
+        SlotAllocator.Cpu.of(row.cpuCount, row.cpuLoad),
+        held,
+        estimate,
+        requestsAtOnce(row, estimate));
+  }
+
+  /**
+   * Whether {@code targetId} takes one more release request now (qits-4022), inside the caller's
+   * transaction: the check {@link #volumeTargetInTransaction} places a request by, over the same
+   * provisioned volumes and estimate. A hold that names the target is bounded by it, so a request
+   * that moves never lands on a target that holds as many requests as it builds at once.
+   */
+  boolean takesAnotherRequestInTransaction(UUID targetId) {
+    Target row = Target.findById(targetId);
+    if (row == null) {
+      return false;
+    }
+    int estimate = requestEstimateInTransaction();
+    List<Integer> held =
+        heldOf(
+            provisionedVolumesInTransaction().getOrDefault(targetId, List.of()),
+            poolHoldAt(0),
+            estimate);
+    return takesAnotherRequest(row, held, estimate);
   }
 
   /**
@@ -1115,7 +1142,8 @@ public class TargetAllocation {
 
   /**
    * Whether {@code targetId} is available and offers release memory now (qits-3964): a hold may
-   * name it. Not bounded by what it already runs: the owner chose it.
+   * name it. What it already runs bounds a named hold apart ({@link
+   * #takesAnotherRequestInTransaction}, qits-4022), unless the owner forces it.
    */
   boolean releaseTargetAvailableInTransaction(UUID targetId) {
     Target row = Target.findById(targetId);

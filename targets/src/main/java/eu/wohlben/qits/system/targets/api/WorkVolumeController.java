@@ -69,7 +69,9 @@ public class WorkVolumeController {
               + " release request, kept until the caller purges it. Placed on the available target"
               + " with the most free release memory; every lease of that work is pinned there. An"
               + " existing volume is answered as it is. With targetId (qits-3964) a new volume goes on"
-              + " that target, whatever its load: the owner moves its work to a target with room")
+              + " that target: the owner moves its work to a target with room. The target takes it"
+              + " only while it takes one more request, the bound a new request is placed by"
+              + " (qits-4022); with force as well, whatever its load: a person chose it")
   @APIResponse(
       responseCode = "201",
       description = "Held; the target's runner makes it with its next estate",
@@ -93,7 +95,8 @@ public class WorkVolumeController {
               + " offers release memory; RELEASE_TARGETS_BUSY: every release target holds as many"
               + " requests as it runs at once, so ask again later; RELEASE_TARGET_UNAVAILABLE: the"
               + " target named is unknown, not available, offers no release memory or still holds"
-              + " the request's lost volume (qits-3964)")
+              + " the request's lost volume (qits-3964), or, without force, holds as many requests"
+              + " as it builds at once (qits-4022)")
   public Response hold(
       @PathParam("workKey") String workKey,
       @Parameter(
@@ -101,7 +104,13 @@ public class WorkVolumeController {
                   "The target a new volume goes on (its UUID, qits-3964); none places it on the"
                       + " least loaded one")
           @QueryParam("targetId")
-          String targetId) {
+          String targetId,
+      @Parameter(
+              description =
+                  "With targetId: hold it there even when the target holds as many requests as it"
+                      + " builds at once (qits-4022), a move a person asked for by name")
+          @QueryParam("force")
+          boolean force) {
     String owner = owners.requireTenantOf(identity, SlotType.RELEASE);
     UUID target = null;
     if (targetId != null && !targetId.isBlank()) {
@@ -111,7 +120,7 @@ public class WorkVolumeController {
         throw TargetRefusal.badRequest("targetId is a UUID");
       }
     }
-    WorkVolumes.Commissioned held = volumes.commission(owner, workKey, target);
+    WorkVolumes.Commissioned held = volumes.commission(owner, workKey, target, force);
     return Response.status(held.created() ? Response.Status.CREATED : Response.Status.OK)
         .entity(view(held.volume()))
         .build();

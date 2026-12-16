@@ -159,9 +159,12 @@ cores over `release.cores-per-build` (4), at least 1. Not the shared builder's w
 so the builder bounds only the CI and IMAGE_BUILD builds that go through it. The target view's
 `releaseMemory.requestsAtOnce` shows the figure. When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
-asks again later. A hold may name the target (`?targetId=`, qits-3964): the new volume goes there whatever
-its load, so qits-release can move a request that waits on a full node; a target not available or
-offering no release memory answers 409 `RELEASE_TARGET_UNAVAILABLE`. Release runs go in order (qits-3950): a run is
+asks again later. A hold may name the target (`?targetId=`, qits-3964), so qits-release can move a
+request that waits on a full node: the new volume goes there only while the target takes one more
+request, the same check a new request is placed by (qits-4022,
+`TargetAllocation.takesAnotherRequestInTransaction`), and with `&force=true` (a person's move by name)
+whatever its load; a target not available, offering no release memory or, without force, at its bound
+answers 409 `RELEASE_TARGET_UNAVAILABLE`. Release runs go in order (qits-3950): a run is
 one release request, the work of a `rel-` work key with a volume, and its order key is its priority
 (the highest of its live leases', the request's priority as qits-release sends it), then when its
 volume was held, then ask time. Every release-type ask of a run (its leases, growths and image

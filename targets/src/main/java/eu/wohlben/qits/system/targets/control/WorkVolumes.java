@@ -90,15 +90,26 @@ public class WorkVolumes {
     return commission(ownerApp, workKey, null);
   }
 
+  /** {@link #commission(String, String, UUID, boolean)} without force. */
+  public Commissioned commission(String ownerApp, String workKey, UUID target) {
+    return commission(ownerApp, workKey, target, false);
+  }
+
   /**
    * {@link #commission(String, String)} on {@code target} when not null (qits-3964): a new volume
-   * goes there and nowhere else, whatever its load, so the owner can move its work to a target with
-   * room. An existing volume is answered as it is, wherever it is.
+   * goes there and nowhere else, so the owner can move its work to a target with room. An existing
+   * volume is answered as it is, wherever it is.
+   *
+   * <p>The target takes it only while it takes one more request (qits-4022, {@link
+   * TargetAllocation#takesAnotherRequestInTransaction}): a request that moves, by itself or on
+   * command, never lands on a target that holds as many requests as it builds at once. With {@code
+   * force} it takes it whatever its load: a person chose that target.
    *
    * @throws TargetRefusal 409 {@link TargetRefusal#RELEASE_TARGET_UNAVAILABLE} when {@code target}
-   *     is unknown, not available, offers no release memory or still holds the key's lost volume
+   *     is unknown, not available, offers no release memory, still holds the key's lost volume, or,
+   *     without {@code force}, holds as many requests as it builds at once
    */
-  public Commissioned commission(String ownerApp, String workKey, UUID target) {
+  public Commissioned commission(String ownerApp, String workKey, UUID target, boolean force) {
     if (workKey == null || !Leases.WORK_KEY.matcher(workKey).matches()) {
       throw TargetRefusal.badRequest(
           "A work key is a letter or digit, then up to 127 letters, digits, '.', '_' or '-'");
@@ -107,10 +118,10 @@ public class WorkVolumes {
     Commissioned commissioned;
     try {
       commissioned =
-          QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey, target));
+          QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey, target, force));
     } catch (jakarta.persistence.PersistenceException raced) {
       commissioned =
-          QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey, target));
+          QuarkusTransaction.requiringNew().call(() -> held(ownerApp, workKey, target, force));
     }
     WorkVolume volume = commissioned.volume();
     if (commissioned.created()) {
@@ -122,7 +133,7 @@ public class WorkVolumes {
     return commissioned;
   }
 
-  private Commissioned held(String ownerApp, String workKey, UUID named) {
+  private Commissioned held(String ownerApp, String workKey, UUID named, boolean force) {
     WorkVolume existing = WorkVolume.findById(new WorkVolume.Key(ownerApp, workKey));
     if (existing != null) {
       if (existing.lost()) {
@@ -158,6 +169,15 @@ public class WorkVolumes {
                 + named
                 + " is unknown, not available, offers no release memory or still holds this"
                 + " request's lost volume");
+      }
+      if (!force && !allocation.takesAnotherRequestInTransaction(named)) {
+        // qits-4022: a move is placed by the same bound as a new request.
+        throw TargetRefusal.conflict(
+            TargetRefusal.RELEASE_TARGET_UNAVAILABLE,
+            "Target "
+                + named
+                + " holds as many release requests as it builds at once; hold the volume without a"
+                + " target to wait for the next free place, or with force to exceed it");
       }
       return new Commissioned(newVolume(ownerApp, workKey, named), true);
     }

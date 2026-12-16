@@ -105,7 +105,8 @@ public class TargetRefusal extends SystemException {
 
   /**
    * A work volume hold that names a target (qits-3964, 409) which is unknown, not available (not
-   * connected, quarantined), offers no release memory, or still holds the request's lost volume.
+   * connected, quarantined), offers no release memory, or still holds the request's lost volume;
+   * or, without force, holds as many release requests as it builds at once (qits-4022).
    */
   public static final String RELEASE_TARGET_UNAVAILABLE = "RELEASE_TARGET_UNAVAILABLE";
 

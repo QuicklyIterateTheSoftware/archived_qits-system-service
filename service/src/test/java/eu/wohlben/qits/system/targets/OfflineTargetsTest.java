@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.runner.protocol.Ack;
@@ -19,6 +20,7 @@ import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.LostWorkVolume;
 import eu.wohlben.qits.system.targets.entity.SlotType;
 import eu.wohlben.qits.system.targets.entity.Target;
+import eu.wohlben.qits.system.targets.entity.WorkVolume;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -291,6 +293,30 @@ class OfflineTargetsTest {
     assertEquals(LeaseState.GRANTED, TargetRows.reload(moved).state);
     // The lost volume still waits on lab for its runner.
     assertTrue(allocation.estateOf(lab).purges().contains(volumeName("rel-rr-1", lab)));
+  }
+
+  /**
+   * qits-4022: a request lost with its node while every other node holds as many requests as it
+   * builds at once is not pushed onto one: it waits unprovisioned, holding no volume, and takes the
+   * first place that frees.
+   */
+  @Test
+  void aRequestLostWhileEveryOtherNodeIsFullWaitsUnprovisioned() throws Exception {
+    requestOnLab();
+    // lab-2's 8000 MB build two requests of 4000 MB at once: it is full
+    hold("rel-rr-8").then().statusCode(201).body("targetId", equalTo(lab2.toString()));
+    hold("rel-rr-9").then().statusCode(201).body("targetId", equalTo(lab2.toString()));
+    Instant dropped = drop();
+    offline.sweep(dropped.plus(GRACE).plusSeconds(1));
+    release().delete(VOLUMES + "/rel-rr-1").then().statusCode(202);
+    hold("rel-rr-1").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    assertNull(
+        QuarkusTransaction.requiringNew()
+            .call(() -> WorkVolume.findById(new WorkVolume.Key("qits-release", "rel-rr-1"))),
+        "it holds no volume while it waits");
+    // a request on lab-2 ends: the place is the lost request's
+    release().delete(VOLUMES + "/rel-rr-9").then().statusCode(202);
+    hold("rel-rr-1").then().statusCode(201).body("targetId", equalTo(lab2.toString()));
   }
 
   @Test
