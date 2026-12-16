@@ -81,7 +81,12 @@ import org.jboss.logging.Logger;
       TargetController.RegisterTargetRequest.class,
       TargetController.RotateTargetRegistrationTokenRequest.class,
       TargetController.RegistrationCheckRequest.class,
-      TargetViews.RegistrationCheck.class
+      TargetViews.RegistrationCheck.class,
+      TargetUsageViews.UsageDto.class,
+      TargetUsageViews.TargetUsageDto.class,
+      TargetUsageViews.Cpu.class,
+      TargetUsageViews.Bytes.class,
+      TargetUsageViews.Leases.class
     })
 public class TargetController {
 
@@ -114,6 +119,8 @@ public class TargetController {
   @Inject Targets targets;
 
   @Inject TargetViews views;
+
+  @Inject TargetUsageViews usageViews;
 
   @Inject TargetRegistry registry;
 
@@ -329,6 +336,22 @@ public class TargetController {
     return targets.list().stream()
         .map(t -> views.view(t, used.getOrDefault(t.id, Map.of())))
         .toList();
+  }
+
+  /**
+   * Every node's live use at a glance (qits-3963): CPU, memory and storage as its runner last sent
+   * them, whether it is online, and its running and queued leases. {@code TargetUsageChanged},
+   * {@code TargetLeaseChanged} and {@code TargetConnectionChanged} say when it moved.
+   */
+  @GET
+  @Path("/usage")
+  @RolesAllowed({ADMIN, ADMIN_AGENT, DESK_ADMIN, SYSTEM, AGENT})
+  @Operation(
+      operationId = "getTargetsUsage",
+      summary = "Every target's live CPU, memory and storage use, online state and leases")
+  @APIResponse(responseCode = "200", description = "Every target, by name, and the unplaced queue")
+  public TargetUsageViews.UsageDto usage() {
+    return usageViews.usage();
   }
 
   @GET

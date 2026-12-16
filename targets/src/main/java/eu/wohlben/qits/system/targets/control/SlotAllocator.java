@@ -810,10 +810,21 @@ public final class SlotAllocator {
 
   private static List<Decision> place(
       Map<UUID, TargetSlots> state, List<Request> queue, List<RunKeep> runs) {
+    return place(state, queue, runs, new HashMap<>());
+  }
+
+  /**
+   * {@link #place(Map, List, List)} that leaves in {@code keeps}, by target and run, what each run
+   * still keeps once the pass placed the queue: what a new request, behind every run, sees held back.
+   */
+  private static List<Decision> place(
+      Map<UUID, TargetSlots> state,
+      List<Request> queue,
+      List<RunKeep> runs,
+      Map<UUID, Map<String, int[]>> keeps) {
     List<Request> ordered = new ArrayList<>(queue);
     ordered.sort(QUEUE_ORDER);
     // What each run still keeps, by target and run: its own grants this pass use it up.
-    Map<UUID, Map<String, int[]>> keeps = new HashMap<>();
     Map<UUID, Map<String, RunKeep>> starts = new HashMap<>();
     for (RunKeep run : runs) {
       if (run.keepMb() > 0 && run.target() != null && run.run() != null) {
@@ -872,6 +883,10 @@ public final class SlotAllocator {
         }
       }
       TargetSlots target = state.get(on.getKey());
+      if (target != null) {
+        // qits-3977: what runs keep is never more than the target offers.
+        older = Math.min(older, target.release().total());
+      }
       if (older > 0 && target != null) {
         if (view == null) {
           view = new LinkedHashMap<>(state);
@@ -949,9 +964,35 @@ public final class SlotAllocator {
    */
   public static List<Grantable> grantable(
       List<TargetSlots> targets, List<Request> queue, SlotType type, long fallbackCharge) {
+    return grantable(targets, queue, type, fallbackCharge, List.of());
+  }
+
+  /**
+   * {@link #grantable(List, List, SlotType, long)} with the release runs that run now (qits-3977):
+   * the queue is placed as a pass places it, with what each run keeps, and a new release ask, behind
+   * every run, sees on each target what the runs there still keep held back, never more than the
+   * target offers. So the release room it answers is the room a pass would really grant: a request
+   * whose step waits on a full target reads no room there, and moves where there is (qits-3964).
+   */
+  public static List<Grantable> grantable(
+      List<TargetSlots> targets,
+      List<Request> queue,
+      SlotType type,
+      long fallbackCharge,
+      List<RunKeep> runs) {
     Map<UUID, TargetSlots> state = stateOf(targets);
-    place(state, queue);
+    Map<UUID, Map<String, int[]>> keeps = new HashMap<>();
+    place(state, queue, runs, keeps);
     if (type.usesReleaseMemory()) {
+      keeps.forEach(
+          (id, on) -> {
+            int kept = on.values().stream().mapToInt(k -> k[0]).sum();
+            state.computeIfPresent(
+                id,
+                (key, target) ->
+                    target.withRelease(
+                        target.release().reserving(Math.min(kept, target.release().total()))));
+          });
       return grantableRelease(targets, state, type);
     }
     long fallback = Math.max(0, fallbackCharge);
@@ -1241,6 +1282,20 @@ public final class SlotAllocator {
    * are not busy ({@link Cpu#busy}), and the requests it holds, each at {@code held} MB, and one more
    * at {@code estimate} MB fit its {@code poolMb}. A target that holds none takes one whatever its
    * size. No fixed count: as steps learn to hold less, a target runs more requests.
+   */
+  public static boolean takesAnotherRequest(
+      int poolMb, Cpu cpu, List<Integer> held, int estimate, Integer builds) {
+    // qits-3977, owner ruling: a node that runs one build at once is given one request, one that
+    // runs six is given six. Memory and CPUs may only lower that, never raise it.
+    if (builds != null && builds > 0 && held.size() >= builds) {
+      return false;
+    }
+    return takesAnotherRequest(poolMb, cpu, held, estimate);
+  }
+
+  /**
+   * {@link #takesAnotherRequest(int, Cpu, List, int, Integer)} on a node whose builder width is not
+   * known (a runner that reports none): memory and CPUs alone bound it.
    */
   public static boolean takesAnotherRequest(
       int poolMb, Cpu cpu, List<Integer> held, int estimate) {

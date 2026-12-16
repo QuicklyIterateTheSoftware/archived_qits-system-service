@@ -12,6 +12,7 @@ import eu.wohlben.qits.system.targets.events.TargetExecChanged;
 import eu.wohlben.qits.system.targets.events.TargetLeaseChanged;
 import eu.wohlben.qits.system.targets.events.TargetLoginChanged;
 import eu.wohlben.qits.system.targets.events.TargetOomKilled;
+import eu.wohlben.qits.system.targets.events.TargetUsageChanged;
 import eu.wohlben.qits.system.targets.projects.ProjectSlugs;
 import io.quarkus.arc.Arc;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -211,6 +212,25 @@ public class TargetEvents {
    */
   public void targetDeleted(UUID targetId, String targetName) {
     announce(new TargetDeleted(targetId.toString(), targetName, Instant.now()));
+  }
+
+  /**
+   * {@link TargetUsageChanged}: a target's node reported its live use (qits-3963). {@link
+   * TargetUsages} decides when; this only says it.
+   */
+  public void usageChanged(UUID targetId, String targetName, TargetUsages.Sample sample) {
+    announce(
+        new TargetUsageChanged(
+            targetId.toString(),
+            targetName,
+            sample.cpuBusyPercent(),
+            sample.cpuCount(),
+            sample.memoryUsedBytes(),
+            sample.memoryTotalBytes(),
+            sample.diskUsedBytes(),
+            sample.diskTotalBytes(),
+            sample.sampledAt(),
+            Instant.now()));
   }
 
   void announce(QitsEvent event) {

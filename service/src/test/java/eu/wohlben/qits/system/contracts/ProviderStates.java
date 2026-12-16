@@ -6,6 +6,7 @@ import eu.wohlben.qits.system.targets.ContractBearers;
 import eu.wohlben.qits.system.targets.FakeTargetRunner;
 import eu.wohlben.qits.system.targets.IdpStub;
 import eu.wohlben.qits.system.targets.TargetRows;
+import eu.wohlben.qits.system.targets.control.TargetUsages;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.LoginValue;
@@ -25,6 +26,7 @@ import eu.wohlben.qits.systemrunner.protocol.Docker;
 import eu.wohlben.qits.systemrunner.protocol.DockerResult;
 import eu.wohlben.qits.systemrunner.protocol.DockerStatus;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
+import eu.wohlben.qits.systemrunner.protocol.NodeUsage;
 import eu.wohlben.qits.systemrunner.protocol.SignIn;
 import eu.wohlben.qits.systemrunner.protocol.SignInState;
 import io.quarkus.arc.Arc;
@@ -420,6 +422,17 @@ public class ProviderStates {
   public static final String A_TARGET_WITH_A_RELEASE_LEASE = "a target with a release lease";
 
   /**
+   * {@link #A_TARGET_WITH_A_RELEASE_LEASE}, its runner having sent its live use (qits-3963): {@link
+   * #USAGE}. The state the landing app's nodes panel and {@code qits targets usage} read every
+   * node's use in. Param {@code targetId}.
+   */
+  public static final String A_TARGET_REPORTING_ITS_USAGE = "a target reporting its usage";
+
+  /** {@link #A_TARGET_REPORTING_ITS_USAGE}'s sample: 16 cores 42.5% busy, 12 of 32 GiB, 200 of 512 GiB. */
+  static final NodeUsage USAGE =
+      new NodeUsage(42.5, 16, 32L << 30, 20L << 30, 512L << 30, 200L << 30);
+
+  /**
    * Target {@code lab} as {@link #A_DECLARED_TARGET}, reporting {@link #LITTLE_MEMORY_GIB} GiB of
    * memory and offering no release memory (qits-3532): {@link #RELEASE_POOL} MB is more than that
    * memory less the 2g node memory reserve. Param {@code targetId}.
@@ -784,6 +797,7 @@ public class ProviderStates {
         this::aReleaseLeaseRunningACommandAfterAnEndedOne);
     states.put(A_STANDING_RELEASE_PREPARER, this::aStandingReleasePreparer);
     states.put(A_TARGET_WITH_A_RELEASE_LEASE, this::aTargetWithAReleaseLease);
+    states.put(A_TARGET_REPORTING_ITS_USAGE, this::aTargetReportingItsUsage);
     states.put(A_TARGET_WITH_LITTLE_MEMORY, this::aTargetWithLittleMemory);
     states.put(A_CONNECTED_TARGET, this::aConnectedTarget);
     states.put(A_CLAUDE_SIGN_IN_AWAITING_ITS_CODE, this::aClaudeSignInAwaitingItsCode);
@@ -1596,6 +1610,30 @@ public class ProviderStates {
         QUEUED_RELEASE_LEASE_MB,
         LeaseState.QUEUED);
     return new Setup(Map.of("targetId", TARGET_ID));
+  }
+
+  /**
+   * {@link #A_TARGET_REPORTING_ITS_USAGE}: the release lease's state, then the runner's {@code
+   * usage} frame, waited for until the service holds it.
+   */
+  private Setup aTargetReportingItsUsage() {
+    Setup setup = aTargetWithAReleaseLease();
+    runner.send(USAGE);
+    TargetUsages usages = Arc.container().instance(TargetUsages.class).get();
+    UUID target = UUID.fromString(TARGET_ID);
+    long deadline = System.nanoTime() + 10_000_000_000L;
+    while (usages.latest(target) == null) {
+      if (System.nanoTime() > deadline) {
+        throw new IllegalStateException("the usage frame never arrived");
+      }
+      try {
+        Thread.sleep(20);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(interrupted);
+      }
+    }
+    return setup;
   }
 
   /**

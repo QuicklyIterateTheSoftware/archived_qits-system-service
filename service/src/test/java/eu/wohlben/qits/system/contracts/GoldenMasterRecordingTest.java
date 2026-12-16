@@ -311,6 +311,17 @@ class GoldenMasterRecordingTest {
             Map.of()));
     all.add(
         call(leased, "patchTarget", "PATCH", TARGET, 200, "{\"releaseMemory\":9000}", Map.of()));
+    // qits-3963: every node's live use, online state and leases, as the landing app's nodes panel
+    // and `qits targets usage` read it.
+    all.add(
+        call(
+            ProviderStates.A_TARGET_REPORTING_ITS_USAGE,
+            "getTargetsUsage",
+            "GET",
+            API + "/targets/usage",
+            200,
+            null,
+            Map.of()));
     all.add(
         call(
             ProviderStates.A_TARGET_OFFERING_RELEASE_MEMORY,

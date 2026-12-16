@@ -1673,6 +1673,99 @@ components:
           description: When it was settled; the starts check's cool-off counts from
             it
           type: string
+    TargetUsage:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/UUID"
+        name:
+          type: string
+        online:
+          type: boolean
+          description: "Whether the target's runner is online: connectionState CONNECTED\
+            \ or UPGRADING"
+        connectionState:
+          type: string
+          description: As the target view's connectionState
+        quarantined:
+          type: boolean
+        cpu:
+          $ref: "#/components/schemas/TargetUsageCpu"
+          description: The node's CPU
+          type: object
+        memory:
+          $ref: "#/components/schemas/TargetUsageBytes"
+          description: "The node's memory: MemTotal, and used as MemTotal less MemAvailable"
+          type: object
+        storage:
+          $ref: "#/components/schemas/TargetUsageBytes"
+          description: "The filesystem docker keeps its data on, under the runner's\
+            \ state volume"
+          type: object
+        releaseMemory:
+          $ref: "#/components/schemas/TargetReleaseMemory"
+          description: "The release memory the target offers and its RELEASE leases\
+            \ hold, in MB; null when it offers none"
+          type: object
+        leases:
+          $ref: "#/components/schemas/TargetUsageLeases"
+          description: The target's leases
+          type: object
+        sampledAt:
+          $ref: "#/components/schemas/Instant"
+          description: "When the runner sent the figures above (its usage frame, every\
+            \ 5 s); null when it sent none since qits-system started. Figures of an\
+            \ offline target are its last"
+          type: string
+    TargetUsageBytes:
+      type: object
+      properties:
+        usedBytes:
+          type: integer
+          format: int64
+          description: Bytes in use; null when unknown
+        totalBytes:
+          type: integer
+          format: int64
+          description: Bytes in all; null when unknown
+    TargetUsageCpu:
+      type: object
+      properties:
+        busyPercent:
+          type: number
+          format: double
+          description: "The share of the node's CPU time that was busy since the sample\
+            \ before, 0 to 100; null when unknown"
+        cores:
+          type: integer
+          format: int32
+          description: The node's online CPUs; null when unknown
+    TargetUsageLeases:
+      type: object
+      properties:
+        running:
+          type: integer
+          format: int32
+          description: "GRANTED, RUNNING and ENDING leases on the target, its standing\
+            \ release preparer left out"
+        queued:
+          type: integer
+          format: int32
+          description: "QUEUED leases that can only run on this target: bound by their\
+            \ work volume or pinned to it"
+    TargetsUsage:
+      type: object
+      properties:
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetUsage"
+          description: "Every target, by name"
+        unplacedQueued:
+          type: integer
+          format: int32
+          description: "QUEUED leases that any target may take: neither pinned to\
+            \ one nor bound to one by their work volume"
     TaskSummary:
       type: object
       properties:
@@ -3127,6 +3220,31 @@ paths:
         - qits:desk-admin
         - qits:system
         - qits:agent
+  /system/api/targets/usage:
+    get:
+      summary: "Every target's live CPU, memory and storage use, online state and\
+        \ leases"
+      operationId: getTargetsUsage
+      responses:
+        "200":
+          description: "Every target, by name, and the unplaced queue"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TargetsUsage"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Target Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:system
+        - qits:agent
   /system/api/targets/warm-images:
     get:
       summary: "The image each slot type keeps warm, by slot type"
@@ -4446,4 +4564,4 @@ paths:
         - qits:system
 info:
   title: qits-platform-system API
-  version: 2026.1215.223543
+  version: 2026.1216.25358
