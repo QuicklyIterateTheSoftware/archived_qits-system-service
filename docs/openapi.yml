@@ -2156,11 +2156,14 @@ paths:
         "400":
           description: cursor is not a byte offset
         "404":
-          description: "NO_SUCH_EXEC, or no such lease of the caller's"
+          description: "NO_SUCH_EXEC: no such command in the lease, or no such lease\
+            \ of the caller's. Never for a command the lease ran, ended or not"
         "409":
           description: "LEASE_NOT_RUNNING: the log went with the container; EXEC_LOG_WITHHELD:\
             \ started with a secret its runner no longer holds (it restarted), so\
-            \ it cannot be redacted; TARGET_UNAVAILABLE"
+            \ it cannot be redacted; EXEC_LOG_GONE: its runner holds no log for it,\
+            \ its container was recreated; TARGET_UNAVAILABLE: the runner is not connected,\
+            \ or does not hold the lease running now"
         "502":
           description: DOCKER_FAILED
         "504":

@@ -1021,4 +1021,64 @@ class ReleaseExecTest {
         .body("state", equalTo("EXITED"))
         .body("exitCode", equalTo(0));
   }
+
+  /**
+   * qits-3969: a command that ran two seconds and exited answers its log after its exit code was
+   * read, in a preparer and in a request's lease alike; a runner that holds no log for it is a 409
+   * that says why, never a 404 for a command this service just reported.
+   */
+  @Test
+  void anEndedCommandAnswersItsLogAfterItsExitCodeAndIsNeverA404() throws Exception {
+    connect();
+    for (UUID lease : List.of(preparerLease(), running(0, "rel-rr-1"))) {
+      UUID exec = startedOk(lease, "{\"argv\":[\"sh\",\"-c\",\"sleep 2; echo two; exit 2\"]}");
+      Thread.sleep(2_000);
+      runner.send(
+          new ExecExited(
+              lease.toString(), new ExecReport(exec.toString(), ExecState.EXITED, 2, false, null)));
+      await(() -> LeaseExec.EXITED.equals(row(exec).state), "the exit settles");
+      release()
+          .get(LEASES + "/" + lease + "/execs/" + exec)
+          .then()
+          .statusCode(200)
+          .body("state", equalTo("EXITED"))
+          .body("exitCode", equalTo(2));
+
+      CompletableFuture<Response> page =
+          async(() -> release().get(LEASES + "/" + lease + "/execs/" + exec + "/log-page"));
+      Exec read = runner.await(Exec.class, e -> e.op() == ExecOp.LOG_PAGE && exec.toString().equals(e.execId()));
+      runner.send(new ExecResult(read.requestId(), DockerStatus.OK, null, "two\n", 4L, false, List.of()));
+      page.get().then().statusCode(200).body("text", equalTo("two\n")).body("cursor", equalTo(4));
+
+      CompletableFuture<Response> gone =
+          async(() -> release().get(LEASES + "/" + lease + "/execs/" + exec + "/log-page?cursor=4"));
+      Exec second =
+          runner.await(Exec.class, e -> e.op() == ExecOp.LOG_PAGE && e.offset() == 4L && exec.toString().equals(e.execId()));
+      runner.send(
+          new ExecResult(
+              second.requestId(), DockerStatus.NOT_FOUND, "no exec " + exec + " in lease " + lease,
+              null, null, false, List.of()));
+      gone.get()
+          .then()
+          .statusCode(409)
+          .body("code", equalTo("EXEC_LOG_GONE"))
+          .body("message", containsString("exit code 2"));
+
+      CompletableFuture<Response> notNow =
+          async(() -> release().get(LEASES + "/" + lease + "/execs/" + exec + "/log-page?cursor=5"));
+      Exec third =
+          runner.await(Exec.class, e -> e.op() == ExecOp.LOG_PAGE && e.offset() == 5L && exec.toString().equals(e.execId()));
+      runner.send(
+          new ExecResult(
+              third.requestId(), DockerStatus.NOT_FOUND,
+              "no running RELEASE lease " + lease + " on this target", null, null, false, List.of()));
+      notNow.get().then().statusCode(409).body("code", equalTo("TARGET_UNAVAILABLE"));
+
+      release()
+          .get(LEASES + "/" + lease + "/execs/" + UUID.randomUUID() + "/log-page")
+          .then()
+          .statusCode(404)
+          .body("code", equalTo("NO_SUCH_EXEC"));
+    }
+  }
 }

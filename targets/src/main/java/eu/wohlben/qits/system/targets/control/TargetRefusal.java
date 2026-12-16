@@ -131,6 +131,12 @@ public class TargetRefusal extends SystemException {
   public static final String EXEC_LOG_WITHHELD = "EXEC_LOG_WITHHELD";
 
   /**
+   * A command's log gone (qits-3969, 409): qits-system knows the command ran in the lease, and its
+   * runner holds no log for it — its container was recreated. Never a 404: the command is there.
+   */
+  public static final String EXEC_LOG_GONE = "EXEC_LOG_GONE";
+
+  /**
    * A {@code spec.mountPolicy} where none is allowed (qits-3510, 400): only a RELEASE request's own
    * lease takes one, never a preparer or another slot type.
    */

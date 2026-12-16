@@ -237,13 +237,19 @@ public class LeaseExecController {
       description = "The page",
       content = @Content(schema = @Schema(implementation = TargetViews.ExecLogPageDto.class)))
   @APIResponse(responseCode = "400", description = "cursor is not a byte offset")
-  @APIResponse(responseCode = "404", description = "NO_SUCH_EXEC, or no such lease of the caller's")
+  @APIResponse(
+      responseCode = "404",
+      description =
+          "NO_SUCH_EXEC: no such command in the lease, or no such lease of the caller's. Never for"
+              + " a command the lease ran, ended or not")
   @APIResponse(
       responseCode = "409",
       description =
           "LEASE_NOT_RUNNING: the log went with the container; EXEC_LOG_WITHHELD: started with a"
               + " secret its runner no longer holds (it restarted), so it cannot be redacted;"
-              + " TARGET_UNAVAILABLE")
+              + " EXEC_LOG_GONE: its runner holds no log for it, its container was recreated;"
+              + " TARGET_UNAVAILABLE: the runner is not connected, or does not hold the lease"
+              + " running now")
   @APIResponse(responseCode = "502", description = "DOCKER_FAILED")
   @APIResponse(responseCode = "504", description = "DOCKER_TIMEOUT")
   public TargetViews.ExecLogPageDto page(

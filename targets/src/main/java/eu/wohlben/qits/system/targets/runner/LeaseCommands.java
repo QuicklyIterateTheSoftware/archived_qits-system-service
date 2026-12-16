@@ -345,10 +345,18 @@ public class LeaseCommands {
 
   /**
    * One page of a command's log from byte {@code cursor}. The log lives in the lease's container,
-   * so it is read while the lease runs.
+   * so it is read while the lease runs, the command's end or exit code notwithstanding.
    *
-   * @throws TargetRefusal 400 for a negative cursor; 404 NO_SUCH_EXEC; 409 LEASE_NOT_RUNNING,
-   *     EXEC_LOG_WITHHELD or TARGET_UNAVAILABLE; 502; 504
+   * <p>A command qits-system knows is never answered 404 (qits-3969): a runner that holds no log for
+   * it is a 409 — EXEC_LOG_GONE when the runner has no such command in the lease's container (it
+   * was recreated), TARGET_UNAVAILABLE when the runner does not hold the lease running now (its
+   * estate has not caught up, or its container is not seen running), which a later read may find.
+   * Before, both were 404 NO_SUCH_EXEC, which a caller that had just read the command's exit code
+   * took for a log that never was.
+   *
+   * @throws TargetRefusal 400 for a negative cursor; 404 NO_SUCH_EXEC for a command it does not
+   *     know; 409 LEASE_NOT_RUNNING, EXEC_LOG_WITHHELD, EXEC_LOG_GONE or TARGET_UNAVAILABLE; 502;
+   *     504
    */
   public Page page(UUID leaseId, UUID execId, long cursor) {
     if (cursor < 0) {
@@ -386,8 +394,45 @@ public class LeaseCommands {
           && result.detail().contains("withheld")) {
         throw TargetRefusal.conflict(TargetRefusal.EXEC_LOG_WITHHELD, result.detail());
       }
+      if (result.status() == DockerStatus.NOT_FOUND) {
+        throw logNotFound(leaseId, execId, row, result.detail());
+      }
     }
     throw refusal(outcome, leaseId, execId);
+  }
+
+  /**
+   * The runner's prefix of its answer for a command it has no directory of in the lease's container
+   * ({@code LeaseExecs#noSuchExec}); its other NOT_FOUND answers are about the lease.
+   */
+  static final String RUNNER_NO_EXEC = "no exec ";
+
+  /** The 409 for a runner's NOT_FOUND to the log read of a command this service knows (qits-3969). */
+  static TargetRefusal logNotFound(UUID leaseId, UUID execId, LeaseExec row, String detail) {
+    String said = detail == null || detail.isBlank() ? "no answer" : detail;
+    if (detail != null && detail.startsWith(RUNNER_NO_EXEC)) {
+      return TargetRefusal.conflict(
+          TargetRefusal.EXEC_LOG_GONE,
+          "Command "
+              + execId
+              + " ("
+              + row.state
+              + (row.exitCode == null ? "" : ", exit code " + row.exitCode)
+              + ") ran in lease "
+              + leaseId
+              + ", but its runner holds no log for it: its container was recreated ("
+              + said
+              + ")");
+    }
+    return TargetRefusal.conflict(
+        TargetRefusal.TARGET_UNAVAILABLE,
+        "The runner of lease "
+            + leaseId
+            + " does not hold it running now, so command "
+            + execId
+            + "'s log is not read yet ("
+            + said
+            + ")");
   }
 
   // --- refresh --------------------------------------------------------------------------------
