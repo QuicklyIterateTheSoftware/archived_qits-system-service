@@ -186,6 +186,14 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- contracts/GoldenMasterRecordingTest: PublishedEvents, the bus's test observer, names
+                 the events each recorded call publishes (qits-3410). Version from the root pom's
+                 dependencyManagement. -->
+            <groupId>${project.groupId}</groupId>
+            <artifactId>qits-eventstream-contracts</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <!-- contracts/ConsumerPactVerificationTest: verifies the consumer pacts this provider
                  pins; each pact jar goes beside this entry. -->
             <groupId>au.com.dius.pact.provider</groupId>

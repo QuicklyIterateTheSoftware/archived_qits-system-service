@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import eu.wohlben.qits.eventstream.contracts.PublishedEvents;
 import eu.wohlben.qits.system.targets.ContractBearers;
 import eu.wohlben.qits.systemrunner.protocol.SystemRunnerBinary;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -60,6 +61,16 @@ import org.junit.jupiter.api.Test;
  * committed {@code .json} no interaction produces any more. {@code -Dgolden.update=true} (or {@code
  * QITS_GOLDEN_UPDATE=true}) rewrites instead, and deletes such stale files; see {@link
  * GoldenFiles}.
+ *
+ * <p><b>Each operation's entry names the events its request published</b> (qits-3410): {@code
+ * "publishes"}, the sorted distinct {@code QitsEvent.name()}s {@link PublishedEvents} saw between
+ * the state being set up and the response being read, so nothing the state does counts. Written
+ * only where the list is not empty; {@code "publishesRecorded": true} at the top says the index
+ * carries the key at all. {@code TargetEvents} hands every event to a publisher thread of its own,
+ * so the window opens and closes on {@link TargetEventQueues#settle}. The suite's {@code
+ * RecordingEventBus} hands every event on to the shipped {@code publish}, and the bus, dark in
+ * {@code %test}, tells its observers before the enabled check. {@link #OFF_REQUEST_THREAD} are
+ * never named.
  */
 @QuarkusTest
 class GoldenMasterRecordingTest {
@@ -1142,6 +1153,31 @@ class GoldenMasterRecordingTest {
 
   @Inject ContractBearers bearers;
 
+  /** The bus's test observer: which events one recorded request published (qits-3410). */
+  @Inject PublishedEvents published;
+
+  /**
+   * The events no {@code publishes} names, because what announces them runs on a target socket's
+   * thread, whenever a runner's frame gets there, not on any request's. {@code
+   * TargetConnectionChanged} is said when a session comes, goes or is handed over ({@code
+   * TargetRegistry}); a state's fake runner connects as the state is set up, and its hello or
+   * close landed inside the window of a later read ({@code getLease}, {@code listLeases}) on some
+   * runs and not on others. A delete or re-registration of a connected target says it on the
+   * request's thread too, but no recorded call does either. {@code TargetLoginChanged} ({@code
+   * LoginState}), {@code TargetOomKilled} ({@code Inventory}) and {@code TargetUsageChanged}
+   * ({@code NodeUsage}) are only ever said for a runner's frame.
+   *
+   * <p>Not excluded, and the same on every run with {@link TargetEventQueues#settle} closing the
+   * window: {@code TargetLeaseChanged} and {@code TargetDeleted}, said on the request's thread, and
+   * the lease changes of the allocation pass a request asks for ({@code replaceLeaseSpec} of a
+   * queued lease); {@code TargetExecChanged}, said on the request's thread by {@code
+   * cancelLeaseExec} and otherwise only for a runner's {@code ExecExited}, which the suite's fake
+   * runner never sends.
+   */
+  static final Set<String> OFF_REQUEST_THREAD =
+      Set.of(
+          "TargetConnectionChanged", "TargetLoginChanged", "TargetOomKilled", "TargetUsageChanged");
+
   @TestHTTPResource("/")
   URL base;
 
@@ -1156,7 +1192,8 @@ class GoldenMasterRecordingTest {
   }
 
   /** One interaction as recorded: the frozen answer, the frozen params, the freezer's paths. */
-  record Recorded(JsonNode body, Map<String, String> params, Freezer freezer) {}
+  record Recorded(
+      JsonNode body, Map<String, String> params, Freezer freezer, List<String> publishes) {}
 
   @Test
   void goldenMastersMatchTheProvider() throws Exception {
@@ -1213,6 +1250,7 @@ class GoldenMasterRecordingTest {
       frozen.set("instants", strings(recorded.freezer().instantPaths()));
       frozen.set("strings", strings(recorded.freezer().stringPaths()));
       frozen.putNull("listFilteredTo");
+      putPublishes(operation, recorded.publishes());
       if (indexOperations
               .computeIfAbsent(slug, k -> new TreeMap<>())
               .put(interaction.operationId(), operation)
@@ -1227,6 +1265,7 @@ class GoldenMasterRecordingTest {
     ObjectNode index = JsonNodeFactory.instance.objectNode();
     index.put("formatVersion", FORMAT_VERSION);
     index.put("provider", PROVIDER);
+    index.put("publishesRecorded", true);
     ArrayNode stateArray = index.putArray("states");
     indexStates.forEach(
         (slug, state) -> {
@@ -1281,8 +1320,20 @@ class GoldenMasterRecordingTest {
       request.method(interaction.method(), HttpRequest.BodyPublishers.noBody());
     }
     HttpResponse<String> response;
+    List<String> publishes;
+    // The window is this one request: opened once what the state set going has gone out, so
+    // nothing it published counts, and closed once the answer is read and what the request handed
+    // the allocator and the publisher has gone out too.
+    TargetEventQueues.settle();
+    published.start();
     try (HttpClient client = HttpClient.newHttpClient()) {
       response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    } finally {
+      try {
+        TargetEventQueues.settle();
+      } finally {
+        publishes = published.stop();
+      }
     }
     if (response.statusCode() != interaction.status()) {
       throw new AssertionError(
@@ -1326,7 +1377,7 @@ class GoldenMasterRecordingTest {
         || interaction.state().equals(ProviderStates.A_SWARM_NODE_HOLDING_NO_IMAGES)
         || interaction.state().equals(ProviderStates.A_REMOTE_SWARM_NODE)) {
       // The swarm reads are the fake docker's captures, the same every run: nothing to freeze.
-      return new Recorded(body, params, new Freezer());
+      return new Recorded(body, params, new Freezer(), publishes);
     }
     Freezer freezer =
         new Freezer()
@@ -1335,7 +1386,20 @@ class GoldenMasterRecordingTest {
             .uniqueTokens(setup.uniqueTokens());
     Map<String, String> frozenParams = new LinkedHashMap<>();
     params.forEach((k, v) -> frozenParams.put(k, freezer.freezeParam(v)));
-    return new Recorded(freezer.freeze(body), frozenParams, freezer);
+    return new Recorded(freezer.freeze(body), frozenParams, freezer, publishes);
+  }
+
+  /**
+   * An operation's {@code publishes}: the sorted distinct event names its request published, less
+   * {@link #OFF_REQUEST_THREAD}, and no key at all when that leaves none. Package-private for
+   * {@link GoldenMasterPublishesTest}.
+   */
+  static void putPublishes(ObjectNode operation, List<String> publishes) {
+    List<String> names =
+        new TreeSet<>(publishes).stream().filter(n -> !OFF_REQUEST_THREAD.contains(n)).toList();
+    if (!names.isEmpty()) {
+      operation.set("publishes", strings(names));
+    }
   }
 
   private static String expand(String template, Map<String, String> params) {

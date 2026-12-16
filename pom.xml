@@ -255,6 +255,15 @@
                 <version>${qits.eventstream.version}</version>
             </dependency>
             <dependency>
+                <!-- Test scope at every declaration site: the eventstream kit's PublishedEvents, which
+                     GoldenMasterRecordingTest reads the events each recorded call publishes from
+                     (qits-3410), at the bus's own version. -->
+                <groupId>${project.groupId}</groupId>
+                <artifactId>qits-eventstream-contracts</artifactId>
+                <version>${qits.eventstream.version}</version>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
                 <groupId>${project.groupId}</groupId>
                 <artifactId>qits-db-core</artifactId>
                 <version>${qits.db-core.version}</version>
