@@ -796,6 +796,7 @@ class ReleaseExecTest {
                                     "qits-release", "rel-rr-1"))
                         .peakReleaseMemory));
     // 1's step ends; its next is not asked yet. 2 still waits: 1 keeps 6000 less its idle 128.
+    UUID command = commandEnded(one, "rel-rr-1", Instant.now());
     resize(one, 0).then().statusCode(200);
     allocation.pass();
     allocation.pass();
@@ -805,6 +806,77 @@ class ReleaseExecTest {
         .run(() -> Lease.<Lease>findById(one).state = LeaseState.ENDED);
     allocation.pass();
     await(() -> Integer.valueOf(6000).equals(TargetRows.reload(two).releaseMemory), "then 2 grows");
+    assertTrue(row(command).endedAt != null);
+  }
+
+  /** A command of {@code lease} for {@code workKey} that ended at {@code endedAt}. */
+  private static UUID commandEnded(UUID lease, String workKey, Instant endedAt) {
+    UUID id = UUID.randomUUID();
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              LeaseExec exec = new LeaseExec();
+              exec.id = id;
+              exec.leaseId = lease;
+              exec.workKey = workKey;
+              exec.argv = "[\"true\"]";
+              exec.envKeys = "[]";
+              exec.state = LeaseExec.EXITED;
+              exec.exitCode = 0;
+              exec.createdAt = endedAt.minusSeconds(30);
+              exec.startedAt = endedAt.minusSeconds(30);
+              exec.endedAt = endedAt;
+              exec.persist();
+            });
+    return id;
+  }
+
+  @Test
+  void aRunThatRunsNothingKeepsNothingAndTheOldestThatRunsAlwaysRuns() throws Exception {
+    // qits-3977, qits-laptop 2026-12-16 10:28: 13000 MB, five requests' containers idle at 128 MB
+    // each after steps of up to 5248 MB. Their earlier runs ran no command for minutes (a gate, an
+    // approval, a rejection), yet kept 22792 MB, more than the node offers, and a 5248 MB step of a
+    // later run waited with 11488 MB free. A run that runs nothing keeps nothing.
+    offer(target, 13000);
+    connect();
+    Instant now = Instant.now();
+    int[] peaks = {5248, 5248, 4500, 4000, 3796};
+    UUID[] containers = new UUID[peaks.length];
+    for (int i = 0; i < peaks.length; i++) {
+      String key = "rel-rr-" + (i + 1);
+      volume(key, now.minusSeconds(600 - i * 10L));
+      containers[i] = running(0, key);
+      int peak = peaks[i];
+      QuarkusTransaction.requiringNew()
+          .run(
+              () ->
+                  eu.wohlben.qits.system.targets.entity.WorkVolume.update(
+                      "peakReleaseMemory = ?1 where workKey = ?2", peak, key));
+      // their last commands ended minutes ago: none proceeds now
+      commandEnded(containers[i], key, now.minusSeconds(300));
+    }
+    UUID later = running(0, "rel-rr-6");
+    volume("rel-rr-6", now.minusSeconds(10));
+    resize(later, 5248).then().statusCode(200);
+    allocation.pass();
+    await(
+        () -> Integer.valueOf(5248).equals(TargetRows.reload(later).releaseMemory),
+        "the later run's step runs in the free memory");
+    // The capacity answer reads the same: 13000 less 6 × 128 idle less 5248 is free for more.
+    operator()
+        .get("/system/api/targets/capacity?slotType=RELEASE")
+        .then()
+        .statusCode(200)
+        .body("targets[0].grantable", equalTo(13000 - 6 * 128 - 5120));
+    // Run 1 proceeds again (a command just ended): it keeps its next step, never above the offer,
+    // and the capacity answer holds that back too.
+    commandEnded(containers[0], "rel-rr-1", Instant.now());
+    allocation.pass();
+    operator()
+        .get("/system/api/targets/capacity?slotType=RELEASE")
+        .then()
+        .statusCode(200)
+        .body("targets[0].grantable", equalTo(13000 - 6 * 128 - 5120 - (5248 - 128)));
   }
 
   @Test

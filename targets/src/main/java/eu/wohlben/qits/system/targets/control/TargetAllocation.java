@@ -425,6 +425,44 @@ public class TargetAllocation {
     return lease.ownerApp + "/" + lease.workKey;
   }
 
+  /**
+   * The release runs that proceed now (qits-3977): a command runs in one of their leases or ended
+   * there less than {@code release.keep-grace} ago, an image build of theirs is placed, or one of
+   * their leases asks to grow. Only these keep memory for their next step ({@link Runs}).
+   */
+  Set<String> proceedingInTransaction() {
+    Set<String> proceeding = new java.util.HashSet<>();
+    Instant since = Instant.now().minus(config.release().keepGrace());
+    List<Object[]> execs =
+        Lease.getEntityManager()
+            .createQuery(
+                "select l.ownerApp, e.workKey, l.workKey from LeaseExec e, Lease l"
+                    + " where e.leaseId = l.id and l.state in :occupying"
+                    + " and (e.endedAt is null or e.endedAt > :since)",
+                Object[].class)
+            .setParameter("occupying", LeaseState.OCCUPYING)
+            .setParameter("since", since)
+            .getResultList();
+    for (Object[] row : execs) {
+      String key = row[1] != null ? (String) row[1] : (String) row[2];
+      if (key != null && key.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+        proceeding.add(row[0] + "/" + key);
+      }
+    }
+    for (Lease lease :
+        Lease.<Lease>list(
+            "targetId is not null and state in ?1 and slotType in ?2",
+            LeaseState.OCCUPYING,
+            RELEASE_TYPES)) {
+      String run = runOf(lease);
+      if (run != null
+          && (lease.slotType == SlotType.IMAGE_BUILD || lease.releaseMemoryRequested != null)) {
+        proceeding.add(run);
+      }
+    }
+    return proceeding;
+  }
+
   /** {@link Runs} now, inside the caller's transaction. */
   Runs runsInTransaction() {
     Map<String, WorkVolume> volumes = new HashMap<>();
@@ -460,12 +498,19 @@ public class TargetAllocation {
         held.merge(run, poolHoldOf(lease), Integer::sum);
       }
     }
+    Set<String> proceeding = proceedingInTransaction();
     List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
     Map<UUID, SlotAllocator.RunKeep> oldest = new HashMap<>();
     for (String run : running) {
       WorkVolume volume = volumes.get(run);
       // qits-3958: what it used at most, never a fixed floor: steps hold what they learned.
-      int keep = Math.max(0, volume.peakReleaseMemory - held.getOrDefault(run, 0));
+      // qits-3977: only a run that proceeds keeps it. One whose container idles at a gate, for an
+      // approval, or after it was rejected keeps nothing: 2026-12-16 five such runs kept 22792 MB of
+      // qits-laptop's 13000 and its steps waited with 11488 MB free.
+      int keep =
+          proceeding.contains(run)
+              ? Math.max(0, volume.peakReleaseMemory - held.getOrDefault(run, 0))
+              : 0;
       SlotAllocator.RunKeep entry =
           new SlotAllocator.RunKeep(
               volume.targetId, run, volume.createdAt, keep, priorities.getOrDefault(run, 0));
@@ -620,6 +665,9 @@ public class TargetAllocation {
               List<Target> rows = Target.<Target>list("order by name");
               List<TargetSlots> slots = slotsInTransaction(rows);
               List<Request> requests = new ArrayList<>();
+              // qits-3977: ordered and kept as a pass orders and keeps them, growths included, so
+              // a target whose steps wait reads no room (qits-3964 moves them by this answer).
+              Runs runs = runsInTransaction();
               int queued = 0;
               for (Lease lease : Lease.<Lease>list("state = ?1 order by id", LeaseState.QUEUED)) {
                 if (lease.slotType == type) {
@@ -636,12 +684,27 @@ public class TargetAllocation {
                     pinned = volume.targetId;
                   }
                 }
-                requests.add(requestOf(lease, pinned));
+                requests.add(runs.order(lease, requestOf(lease, pinned)));
+              }
+              Map<UUID, Integer> offered = new HashMap<>();
+              rows.forEach(
+                  t -> offered.put(t.id, t.maxReleaseMemory == null ? 0 : t.maxReleaseMemory));
+              for (Lease lease :
+                  Lease.<Lease>list(
+                      "state in ?1 and releaseMemoryRequested is not null and targetId is not null"
+                          + " order by id",
+                      Set.of(LeaseState.GRANTED, LeaseState.RUNNING))) {
+                int wanted = poolHoldAt(lease.releaseMemoryRequested);
+                int floor = lease.preparer() ? 0 : poolHoldAt(0);
+                if (wanted + floor <= offered.getOrDefault(lease.targetId, 0)) {
+                  requests.add(runs.order(lease, growthOf(lease, poolHoldOf(lease), wanted)));
+                }
               }
               return new Capacity(
                   type,
                   queued,
-                  SlotAllocator.grantable(slots, requests, type, newestChargeInTransaction(type)));
+                  SlotAllocator.grantable(
+                      slots, requests, type, newestChargeInTransaction(type), runs.keeps()));
             });
   }
 
@@ -891,11 +954,13 @@ public class TargetAllocation {
         held.add(volume.peakReleaseMemory > idle ? volume.peakReleaseMemory : estimate);
       }
       provisioned.put(row.id, held.size());
+      // qits-3977: never more requests than its builder runs at once.
       if (!SlotAllocator.takesAnotherRequest(
           row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
           SlotAllocator.Cpu.of(row.cpuCount, row.cpuLoad),
           held,
-          estimate)) {
+          estimate,
+          row.builderConcurrentBuilds)) {
         concurrency.put(row.id, held.size());
       }
     }

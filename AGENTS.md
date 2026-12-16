@@ -148,7 +148,9 @@ mounted; never purged ones) as it runs at once (qits-3958, `SlotAllocator.takesA
 its CPUs are not all busy and its requests fit its release memory, each at its volume's
 `peakReleaseMemory`, one with no step run yet (and the new one) at the median of those that did, else
 `release.image-build-memory` (`requestEstimate`). No fixed count: as steps learn to hold less, a target
-runs more. When
+runs more. But never more requests than its builder runs at once (qits-3977, owner ruling: "if it can
+only run one build, it should only prep one build"): `builder_concurrent_builds` bounds it, and memory
+and CPUs only lower that (`takesAnotherRequest(..., builds)`); null (an older runner) does not bound it. When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
 asks again later. A hold may name the target (`?targetId=`, qits-3964): the new volume goes there whatever
 its load, so qits-release can move a request that waits on a full node; a target not available or
@@ -160,10 +162,15 @@ builds, on its target and, unpinned, across targets) goes by that key, so a run 
 goes first, and of the same priority the one that started first, whenever it asks. `PUT
 /leases/{id}/priority` (owner only) moves every live lease of that lease's run to the priority
 given: the owner re-ranks a request's work as its priority changes. It never makes a lease, and a
-lease past running answers 404. A run that runs (a live lease)
-keeps on its volume's target its peak less what it holds there, with no fixed floor (qits-3958;
+lease past running answers 404. A run that proceeds (qits-3977: a command
+runs in one of its leases or ended there under `release.keep-grace`, 60s, ago, an image build of it is
+placed, or a lease of it asks to grow) keeps on its volume's target its peak less what it holds there, with no fixed floor (qits-3958;
 `WorkVolume.peakReleaseMemory`, `TargetAllocation.Runs`): no run after it in that order may take
-that, so it keeps its turn between its steps. A run of a higher priority does not see what a lower
+that, so it keeps its turn between its steps. A run that idles at a gate, for an approval or after a rejection keeps nothing,
+and what runs keep on a target is never more than it offers: 2026-12-16 five idle runs kept 22792 MB of
+qits-laptop's 13000 and a step waited with 11488 MB free. The capacity read (`GET
+/targets/capacity`) places growths and keeps as a pass does, so a target whose steps wait reads no
+room and qits-release's relocation (qits-3964) moves them. A run of a higher priority does not see what a lower
 one keeps; it takes what that one frees, and never stops a step that runs. A waiting unpinned ask holds back what it waits for on
 the target with the most open. The preparer's growths take the oldest run's key there and see no
 keeps: every run's checkout runs in it. Before qits-3950 a 0 MB lease took nothing from the pool and was

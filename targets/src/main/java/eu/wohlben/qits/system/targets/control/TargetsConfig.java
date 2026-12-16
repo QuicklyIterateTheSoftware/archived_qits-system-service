@@ -126,6 +126,14 @@ public interface TargetsConfig {
     Duration provisionGrace();
 
     /**
+     * How long after its last command ended a release run still keeps its memory for its next step
+     * (qits-3977). A run with no command running and none ended within this waits at a gate, for an
+     * approval, or has ended: it keeps nothing, so it never holds back memory from runs that work.
+     */
+    @io.smallrye.config.WithDefault("60s")
+    Duration keepGrace();
+
+    /**
      * The release memory, in MB, of an IMAGE_BUILD lease that names none or 0 (qits-3886): what
      * its build is held to take of the target's shared builder and its release memory.
      */

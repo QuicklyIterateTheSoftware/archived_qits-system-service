@@ -432,6 +432,71 @@ class ReleaseLeasesTest {
     hold("rel-rr-i").then().statusCode(201);
   }
 
+  /** Sets the builds {@code target}'s builder runs at once, as its runner reports them. */
+  private static void width(UUID target, int builds) {
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                eu.wohlben.qits.system.targets.entity.Target.<eu.wohlben.qits.system.targets.entity
+                            .Target>
+                        findById(target)
+                    .builderConcurrentBuilds = builds);
+  }
+
+  /**
+   * qits-3977, owner ruling 2026-12-16: "if it can only run one build, it should only prep one
+   * build". The night of 2026-12-16 the workstation was offline and qits-laptop (13000 MB, a builder
+   * that runs one build) took all five requests that arrived. A node is given only as many requests
+   * as its builder runs at once, however small they learned to be; the rest wait unprovisioned in
+   * the one queue (no volume), and go to the first node that frees or comes online.
+   */
+  @Test
+  void aNodeIsGivenOnlyAsManyRequestsAsItBuildsAtOnceAndANodeThatComesOnlineTakesTheRest()
+      throws Exception {
+    UUID laptop = connectedLab();
+    offer(laptop, "13000").then().statusCode(200);
+    width(laptop, 1);
+    // the workstation is declared but offline
+    UUID workstation = UUID.randomUUID();
+    TargetRows.target(workstation, "workstation", 6, "client-workstation", false);
+    TargetRows.memory(workstation, 64 * GIB, null);
+    hold("rel-rr-1").then().statusCode(201).body("targetId", equalTo(laptop.toString()));
+    // its steps learned to hold 1000 MB: memory alone would let the laptop take all five
+    QuarkusTransaction.requiringNew()
+        .run(() -> WorkVolume.update("peakReleaseMemory = 1000 where workKey like 'rel-rr-%'"));
+    for (String key : List.of("rel-rr-2", "rel-rr-3", "rel-rr-4", "rel-rr-5")) {
+      hold(key).then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    }
+    QuarkusTransaction.requiringNew()
+        .run(
+            () ->
+                assertEquals(
+                    1, WorkVolume.count("workKey like 'rel-rr-%'"), "the four others hold no volume"));
+    // the workstation comes online: it takes the queued requests up to the three it builds at once
+    bearers.grant("Bearer runner-workstation", "client-workstation", "qits:target-runner");
+    FakeTargetRunner second = FakeTargetRunner.dial(base, "Bearer runner-workstation");
+    try {
+      second.hello(6, "qits-system-runner-dot-claude-workstation");
+      second.await(Ack.class);
+      second.await(Estate.class);
+      offer(workstation, "32000").then().statusCode(200);
+      width(workstation, 3);
+      for (String key : List.of("rel-rr-2", "rel-rr-3", "rel-rr-4")) {
+        hold(key).then().statusCode(201).body("targetId", equalTo(workstation.toString()));
+      }
+      hold("rel-rr-5").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+      // the laptop's request ends: the last one goes to the node that freed first
+      service("dev-qits-release").delete(VOLUMES + "/rel-rr-1").then().statusCode(202);
+      hold("rel-rr-5").then().statusCode(201).body("targetId", equalTo(laptop.toString()));
+      // then each ends, and every volume goes
+      for (String key : List.of("rel-rr-2", "rel-rr-3", "rel-rr-4", "rel-rr-5")) {
+        service("dev-qits-release").delete(VOLUMES + "/" + key).then().statusCode(202);
+      }
+    } finally {
+      second.close();
+    }
+  }
+
   /**
    * qits-3950: a request's priority changes. Its owner re-ranks one live lease of it: every live
    * lease of the request moves to that priority, so its queued work and its growths are re-ranked

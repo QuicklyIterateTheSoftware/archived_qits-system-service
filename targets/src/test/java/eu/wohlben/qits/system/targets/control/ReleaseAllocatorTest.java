@@ -1106,6 +1106,34 @@ class ReleaseAllocatorTest {
     assertTrue(after.get(0).granted() && !after.get(1).granted(), after.toString());
   }
 
+  @Test
+  void whatRunsKeepOnATargetNeverExceedsWhatItOffersAndTheCapacityReadSaysSo() {
+    // qits-3977: qits-laptop, 13000 MB, 1512 held. Five earlier runs keep 22792 MB between steps,
+    // more than the node offers. A later run's ask sees at most the offer kept, and the capacity
+    // answer holds back what the runs keep, so qits-release reads no room there.
+    TargetSlots laptop = target(A, "qits-laptop", 0, 13000, 1512);
+    TargetSlots proof = target(B, "ws-proof", 0, 20000, 448);
+    List<SlotAllocator.RunKeep> keeps = new ArrayList<>();
+    int[] keep = {5120, 5120, 4372, 4372, 3808};
+    for (int i = 0; i < keep.length; i++) {
+      keeps.add(new SlotAllocator.RunKeep(A, "qits-release/rel-rr-" + i, T0.plusSeconds(i), keep[i]));
+    }
+    List<SlotAllocator.Grantable> room =
+        SlotAllocator.grantable(List.of(laptop, proof), List.of(), SlotType.RELEASE, 0, keeps);
+    assertEquals(0, room.get(0).grantable(), "the laptop has no room: its runs keep it");
+    assertEquals(20000 - 448, room.get(1).grantable(), "ws-proof has room");
+    // without keeps (no run proceeds) the laptop's free memory is room again
+    List<SlotAllocator.Grantable> free =
+        SlotAllocator.grantable(List.of(laptop, proof), List.of(), SlotType.RELEASE, 0, List.of());
+    assertEquals(13000 - 1512, free.get(0).grantable());
+    // a growth that waits on the laptop is held back in the answer as it is in a pass
+    Request waits =
+        growth(UUID.randomUUID(), A, 128, 5248, T0.plusSeconds(60)).forRun("qits-release/rel-rr-9", T0.plusSeconds(60));
+    List<SlotAllocator.Grantable> behind =
+        SlotAllocator.grantable(List.of(laptop, proof), List.of(waits), SlotType.RELEASE, 0, keeps);
+    assertEquals(0, behind.get(0).grantable());
+  }
+
   // --- learned sizing and the CPUs (qits-3958) ---------------------------------------------------
 
   private static final SlotAllocator.Cpu IDLE_24 = new SlotAllocator.Cpu(24, 3.5);
@@ -1205,6 +1233,21 @@ class ReleaseAllocatorTest {
     assertFalse(SlotAllocator.takesAnotherRequest(20000, BUSY_24, List.of(), 1536), "busy CPUs");
     assertTrue(SlotAllocator.takesAnotherRequest(2000, IDLE_24, List.of(), 6000), "one always");
     assertFalse(SlotAllocator.takesAnotherRequest(0, IDLE_24, List.of(), 1), "no pool");
+    // qits-3977: never more than the builder runs at once; memory and CPUs only lower it.
+    SlotAllocator.Cpu laptopCpu = new SlotAllocator.Cpu(12, 0.5);
+    assertTrue(SlotAllocator.takesAnotherRequest(13000, laptopCpu, List.of(), 1000, 1), "one");
+    assertFalse(
+        SlotAllocator.takesAnotherRequest(13000, laptopCpu, List.of(1000), 1000, 1),
+        "a builder of one build is given one request, however little they hold");
+    assertTrue(SlotAllocator.takesAnotherRequest(32000, IDLE_24, List.of(1000, 1000), 1000, 3));
+    assertFalse(SlotAllocator.takesAnotherRequest(32000, IDLE_24, List.of(1000, 1000, 1000), 1000, 3));
+    assertFalse(
+        SlotAllocator.takesAnotherRequest(8000, IDLE_24, List.of(6000), 6000, 3),
+        "memory lowers it");
+    assertFalse(SlotAllocator.takesAnotherRequest(32000, BUSY_24, List.of(), 1000, 3), "busy CPUs");
+    assertTrue(
+        SlotAllocator.takesAnotherRequest(32000, IDLE_24, List.of(1000, 1000, 1000), 1000, null),
+        "an unknown width does not bound it");
     // A request that has not run a step is sized by the median of those that did.
     assertEquals(4000, SlotAllocator.requestEstimate(List.of(128, 0), 128, 4000));
     assertEquals(1500, SlotAllocator.requestEstimate(List.of(900, 1500, 6000, 128), 128, 4000));
