@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.certificates.client.ClientConfig;
+import eu.wohlben.qits.certificates.client.PublicCertificateHolder;
 import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigSourceFactory;
 import io.smallrye.config.ConfigValue;
@@ -149,7 +150,7 @@ class NativeConfigResolutionTest {
     // qits-certificates-client (qits-3258) ships no config source, only mapping defaults, which
     // rank below "Runtime Values" (0). No configuration file of this service sets one of its keys,
     // so the native image resolves the reload the service intends: the fetch starts with the TLS
-    // listener, from qits-certificates in this environment, every 10 minutes.
+    // listener, from qits-certificates by its host name (qits-3607), every 10 minutes.
     SmallRyeConfig config = nativeConfig(DEPLOYER);
     for (String key : CLIENT_KEYS) {
       ConfigValue value = config.getConfigValue(key);
@@ -159,8 +160,12 @@ class NativeConfigResolutionTest {
     }
     ClientConfig client = config.getConfigMapping(ClientConfig.class);
     assertEquals(Optional.empty(), client.enabled());
+    // No URL is set: the holder dials qits-certificates' one TLS port by its host name under the
+    // deployer's QITS_DOMAIN (qits-3607), never the retired <env>-qits-certificates:8443.
+    assertEquals(Optional.empty(), client.url());
     assertEquals(
-        "https://dev-qits-certificates:8443/certificates/api/public-certificate", client.url());
+        "https://certificates.qits.wohlben.eu/certificates/api/public-certificate",
+        PublicCertificateHolder.defaultUrl(config.getValue("QITS_DOMAIN", String.class)));
     assertEquals(Duration.ofMinutes(10), client.poll());
     assertEquals(Duration.ofSeconds(10), client.timeout());
     // The TLS listener asks qits-ingress-core's TLS configuration, which the library replaces with
@@ -174,8 +179,10 @@ class NativeConfigResolutionTest {
     Map<String, String> off = new HashMap<>(DEPLOYER);
     off.put("QITS_CERTIFICATES_CLIENT_ENABLED", "false");
     off.put("QITS_CERTIFICATES_CLIENT_POLL", "1m");
+    off.put("QITS_CERTIFICATES_CLIENT_URL", "https://certificates.example.test/a1");
     ClientConfig client = nativeConfig(off).getConfigMapping(ClientConfig.class);
     assertEquals(Optional.of(false), client.enabled());
+    assertEquals(Optional.of("https://certificates.example.test/a1"), client.url());
     assertEquals(Duration.ofMinutes(1), client.poll());
   }
 
