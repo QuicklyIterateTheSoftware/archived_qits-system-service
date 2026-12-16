@@ -573,6 +573,16 @@
       ]
     },
     {
+      "entity" : "eu.wohlben.qits.system.targets.entity.ReleaseRequestPeak",
+      "table" : "release_request_peak",
+      "marking" : "technical",
+      "reason" : "History placement reads to size a release request; the request itself is qits-release's, and its live volume is the WorkVolume row.",
+      "projectionOf" : null,
+      "knownGap" : null,
+      "dtos" : [ ],
+      "operations" : [ ]
+    },
+    {
       "entity" : "eu.wohlben.qits.system.targets.entity.Target",
       "table" : "target",
       "marking" : "domain",

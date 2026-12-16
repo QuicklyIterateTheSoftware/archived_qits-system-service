@@ -1599,9 +1599,10 @@ components:
           type: integer
           format: int32
           description: "How many release requests the target is given at once (qits-4005):\
-            \ as many as it builds at once, its total over the median learned request\
-            \ peak (else release.image-build-memory), at most its CPU cores over release.cores-per-build,\
-            \ at least 1"
+            \ as many as it builds at once, its total over the request estimate (qits-4016:\
+            \ the 75th percentile of the peaks of the newest 20 ended release requests,\
+            \ each missing one at release.image-build-memory), at most its CPU cores\
+            \ over release.cores-per-build, at least 1"
     TargetSignIn:
       type: object
       properties:
@@ -4571,4 +4572,4 @@ paths:
         - qits:system
 info:
   title: qits-platform-system API
-  version: 2026.1216.130047
+  version: 2026.1216.173227

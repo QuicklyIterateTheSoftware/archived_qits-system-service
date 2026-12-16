@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import eu.wohlben.qits.system.targets.entity.Lease;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.LostWorkVolume;
+import eu.wohlben.qits.system.targets.entity.ReleaseRequestPeak;
 import eu.wohlben.qits.system.targets.entity.WorkVolume;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -334,10 +335,42 @@ public class WorkVolumes {
               boolean already = volume.purgeRequestedAt != null;
               if (!already) {
                 volume.purgeRequestedAt = Instant.now();
+                keepPeak(volume);
               }
               return new Marked(volume, already);
             });
   }
+
+  /**
+   * Keeps the peak of a release request whose volume is purged now: it ended (qits-4016). The
+   * newest of these size a release request for placement, so the history outlives the volume row.
+   */
+  static void keepPeak(WorkVolume volume) {
+    if (volume.workKey == null
+        || !volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)
+        || volume.peakReleaseMemory <= 0) {
+      return;
+    }
+    ReleaseRequestPeak row =
+        ReleaseRequestPeak.findById(new ReleaseRequestPeak.Key(volume.ownerApp, volume.workKey));
+    boolean fresh = row == null;
+    if (fresh) {
+      row = new ReleaseRequestPeak();
+      row.ownerApp = volume.ownerApp;
+      row.workKey = volume.workKey;
+    }
+    row.targetId = volume.targetId;
+    row.peakReleaseMemory = volume.peakReleaseMemory;
+    row.purgedAt = volume.purgeRequestedAt;
+    if (fresh) {
+      row.persist();
+    }
+    // Only the newest are read; the older ones go, so the table stays small.
+    ReleaseRequestPeak.delete("purgedAt < ?1", volume.purgeRequestedAt.minus(PEAK_HISTORY));
+  }
+
+  /** How long the peak of an ended release request is kept (qits-4016). */
+  static final java.time.Duration PEAK_HISTORY = java.time.Duration.ofDays(30);
 
   /**
    * The target's estate carries the purge; a pass sets the purging detail on a QUEUED lease of the

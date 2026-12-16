@@ -148,6 +148,21 @@ public interface TargetsConfig {
     int coresPerBuild();
 
     /**
+     * How many of the newest ended release requests size a request (qits-4016): their peaks, fleet
+     * wide, give {@code release.estimate-percentile}; while fewer have ended, each missing one counts
+     * at {@code release.image-build-memory}.
+     */
+    @io.smallrye.config.WithDefault("20")
+    int estimateRequests();
+
+    /**
+     * The percentile, 1 to 100, of the ended requests' peaks that sizes a release request
+     * (qits-4016): high enough that most requests fit, so a node is not given more than it builds.
+     */
+    @io.smallrye.config.WithDefault("75")
+    int estimatePercentile();
+
+    /**
      * How many commands one release preparer runs at once (qits-3601); one at a time for each
      * request all the same.
      */

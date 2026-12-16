@@ -33,6 +33,7 @@ public final class TargetRows {
               Lease.deleteAll();
               WorkVolume.deleteAll();
               eu.wohlben.qits.system.targets.entity.LostWorkVolume.deleteAll();
+              eu.wohlben.qits.system.targets.entity.ReleaseRequestPeak.deleteAll();
               Target.deleteAll();
             });
   }

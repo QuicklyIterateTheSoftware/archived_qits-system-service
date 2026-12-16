@@ -331,8 +331,9 @@ public class TargetViews {
       @Schema(
               description =
                   "How many release requests the target is given at once (qits-4005): as many as"
-                      + " it builds at once, its total over the median learned request peak (else"
-                      + " release.image-build-memory), at most its CPU cores over"
+                      + " it builds at once, its total over the request estimate (qits-4016: the"
+                      + " 75th percentile of the peaks of the newest 20 ended release requests, each"
+                      + " missing one at release.image-build-memory), at most its CPU cores over"
                       + " release.cores-per-build, at least 1")
           int requestsAtOnce) {
 

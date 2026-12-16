@@ -1298,7 +1298,8 @@ public final class SlotAllocator {
    * How many release requests a node builds at once, so how many it is given (qits-4005). Since
    * qits-3959 each request builds its images in its own container, so the shared builder's width
    * does not bound this: memory and cores do. It is {@code poolMb} over {@code estimateMb} (a
-   * request's biggest step, {@link #requestEstimate}), bounded by {@code cores} over {@code
+   * request's biggest step, {@link #requestEstimate}; qits-4016: from the requests that ended, not
+   * the live ones), bounded by {@code cores} over {@code
    * coresPerBuild}, and at least 1. 0 when the node offers no release memory. Cores not reported
    * (null or not positive) or a {@code coresPerBuild} not positive do not bound it.
    */
@@ -1331,13 +1332,24 @@ public final class SlotAllocator {
   }
 
   /**
-   * What a release request that has not run a step yet is expected to hold (qits-3958): the median
-   * of the {@code peaks} of the requests that did (each above {@code idle}, the idle container's
-   * hold), so the estate's own figures size it; {@code fallback} when none did.
+   * What a release request is expected to hold at its biggest step (qits-3958, qits-4016): the
+   * {@code percentile} (nearest rank) of the {@code peaks} of the newest {@code count} requests that
+   * ended, each above {@code idle} (the idle container's hold), so the estate's own history sizes
+   * it. A request that is missing from the {@code count}, as too few have ended yet, counts at
+   * {@code fallback}: with no history the estimate is {@code fallback}, and it moves to the history
+   * as requests end. A heavy request moves it only once it ended, and only by one of {@code count}.
    */
-  public static int requestEstimate(List<Integer> peaks, int idle, int fallback) {
-    List<Integer> known = peaks.stream().filter(p -> p > idle).sorted().toList();
-    return known.isEmpty() ? Math.max(0, fallback) : known.get(known.size() / 2);
+  public static int requestEstimate(
+      List<Integer> peaks, int idle, int fallback, int count, int percentile) {
+    List<Integer> known =
+        new ArrayList<>(peaks.stream().filter(p -> p > idle).limit(Math.max(1, count)).toList());
+    while (known.size() < Math.max(1, count)) {
+      known.add(Math.max(0, fallback));
+    }
+    known.sort(null);
+    int p = Math.min(100, Math.max(1, percentile));
+    int rank = (int) Math.ceil(p / 100.0 * known.size());
+    return known.get(Math.max(0, rank - 1));
   }
 
   /** The detail of a RELEASE lease when no available target offers release memory (qits-3371). */

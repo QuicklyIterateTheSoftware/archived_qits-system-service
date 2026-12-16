@@ -146,10 +146,14 @@ MB are off (`morePoolFree`), so a burst spreads over every release target by its
 requests (volumes a live lease mounts, or held under `release.provision-grace`, 10m, ago and never
 mounted; never purged ones) as it runs at once (qits-3958, `SlotAllocator.takesAnotherRequest`): while
 its CPUs are not all busy and its requests fit its release memory, each at its volume's
-`peakReleaseMemory`, one with no step run yet (and the new one) at the median of the live release
-volumes' peaks, else `release.image-build-memory` (`requestEstimate`). And never more requests than it
+`peakReleaseMemory`, one with no step run yet (and the new one) at the request estimate
+(`requestEstimate`, qits-4016): the `release.estimate-percentile` (75) of the peaks of the newest
+`release.estimate-requests` (20) release requests that ended, fleet-wide. A request's peak is kept in
+`release_request_peak` when its volume's purge is asked for (`WorkVolumes.keepPeak`), as the volume row
+goes; while fewer than 20 have ended, each missing one counts at `release.image-build-memory`. Live
+volumes are not in it, so one heavy request that runs moves nothing. And never more requests than it
 builds at once (qits-3977, owner ruling: "if it can only run one build, it should only prep one
-build"; qits-4005, `SlotAllocator.buildsAtOnce`): its release memory over that median, at most its
+build"; qits-4005, `SlotAllocator.buildsAtOnce`): its release memory over that estimate, at most its
 cores over `release.cores-per-build` (4), at least 1. Not the shared builder's width
 (`builder_concurrent_builds`): since qits-3959 each request builds its images in its own container,
 so the builder bounds only the CI and IMAGE_BUILD builds that go through it. The target view's

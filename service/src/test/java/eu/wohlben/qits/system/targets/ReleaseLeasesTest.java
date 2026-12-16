@@ -12,6 +12,7 @@ import eu.wohlben.qits.runner.protocol.Ack;
 import eu.wohlben.qits.system.targets.control.TargetAllocation;
 import eu.wohlben.qits.system.targets.control.WorkVolumes;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
+import eu.wohlben.qits.system.targets.entity.ReleaseRequestPeak;
 import eu.wohlben.qits.system.targets.entity.WorkVolume;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
 import eu.wohlben.qits.systemrunner.protocol.LeaseRepository;
@@ -406,8 +407,8 @@ class ReleaseLeasesTest {
 
   /**
    * qits-3958: no fixed count of requests per target. Each request is sized by the most its steps
-   * held at once, and one that has run no step yet by the median of those that did; a target takes
-   * another while they fit its release memory and its CPUs are not all busy.
+   * held at once, and one that has run no step yet by the requests that ended (qits-4016); a target
+   * takes another while they fit its release memory and its CPUs are not all busy.
    */
   @Test
   void requestsThatHoldLessLetATargetTakeMoreAndBusyCpusTakeNone() throws Exception {
@@ -417,9 +418,11 @@ class ReleaseLeasesTest {
     hold("rel-rr-b").then().statusCode(201);
     // Unknown, each counts as one 4000 MB build: the lab is full.
     hold("rel-rr-c").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
-    // Their steps learned to hold 1000 MB: 8000 MB runs eight such requests.
+    // Their steps learned to hold 1000 MB, as did the requests that ended before (qits-4016: those
+    // size a new one): 8000 MB runs eight such requests.
     QuarkusTransaction.requiringNew()
         .run(() -> WorkVolume.update("peakReleaseMemory = 1000 where workKey like 'rel-rr-%'"));
+    ended(20, 1000);
     for (String key : List.of("rel-rr-c", "rel-rr-d", "rel-rr-e", "rel-rr-f", "rel-rr-g", "rel-rr-h")) {
       hold(key).then().statusCode(201);
     }
@@ -522,9 +525,10 @@ class ReleaseLeasesTest {
 
   /**
    * qits-4005: qits-laptop (12 cores, 13000 MB, a shared builder of one build) sat at 10-15% CPU
-   * with one request. Its requests learned peaks of 3-4 GB, so it builds three at once: the target
-   * view shows that, and it is given three requests, not one. The count never exceeds what its
-   * release memory admits.
+   * with one request. It builds three at once when its requests are sized at about 4 GB: the target
+   * view shows that, and it is given three requests, not one. qits-4016: the size is a high
+   * percentile of the requests that ended, not of the live ones, so one heavy live request does not
+   * change the count; the memory-sum check still keeps what the live ones hold from being overrun.
    */
   @Test
   void theLaptopIsGivenTheThreeRequestsItsMemoryAndCoresBuildAtOnce() throws Exception {
@@ -532,34 +536,68 @@ class ReleaseLeasesTest {
     offer(laptop, "13000").then().statusCode(200);
     cores(laptop, 12);
     width(laptop, 1);
-    // no request has learned a peak yet: the declared image-build memory, 4000 MB, sizes them
+    // no request has ended yet: the declared image-build memory, 4000 MB, sizes them
     admin().get(TARGETS + "/" + laptop).then().statusCode(200)
         .body("releaseMemory.requestsAtOnce", equalTo(3));
     hold("rel-rr-1").then().statusCode(201);
     hold("rel-rr-2").then().statusCode(201);
-    QuarkusTransaction.requiringNew()
-        .run(
-            () -> {
-              WorkVolume.update("peakReleaseMemory = 3000 where workKey = 'rel-rr-1'");
-              WorkVolume.update("peakReleaseMemory = 4000 where workKey = 'rel-rr-2'");
-            });
-    // the median learned peak, 4000 of {3000, 4000}: 13000 over it is 3; 12 cores over 4 is 3
+    // one live request learned a heavy step: the count stays
+    peak("rel-rr-1", 12000);
+    peak("rel-rr-2", 500);
     admin().get(TARGETS + "/" + laptop).then().statusCode(200)
         .body("releaseMemory.requestsAtOnce", equalTo(3));
     admin().get(TARGETS + "/usage").then().statusCode(200)
         .body("targets[0].releaseMemory.requestsAtOnce", equalTo(3));
+    // but what the live ones hold is still summed: 12000 + 500 + 4000 > 13000, so no third
+    hold("rel-rr-3").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    peak("rel-rr-1", 3000);
     hold("rel-rr-3").then().statusCode(201).body("targetId", equalTo(laptop.toString()));
     hold("rel-rr-4").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
-    // its steps learned to hold 6000 MB: its memory admits two, so it is given no third
-    service("dev-qits-release").delete(VOLUMES + "/rel-rr-3").then().statusCode(202);
-    QuarkusTransaction.requiringNew()
-        .run(() -> WorkVolume.update("peakReleaseMemory = 6000 where workKey like 'rel-rr-%'"));
-    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
-        .body("releaseMemory.requestsAtOnce", equalTo(2));
-    hold("rel-rr-4").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
-    for (String key : List.of("rel-rr-1", "rel-rr-2")) {
+    // the requests end: their peaks are kept after their volumes go
+    for (String key : List.of("rel-rr-1", "rel-rr-2", "rel-rr-3")) {
       service("dev-qits-release").delete(VOLUMES + "/" + key).then().statusCode(202);
     }
+    assertEquals(
+        List.of(3000, 500),
+        QuarkusTransaction.requiringNew()
+            .call(
+                () ->
+                    ReleaseRequestPeak.<ReleaseRequestPeak>list("order by workKey").stream()
+                        .map(r -> r.peakReleaseMemory)
+                        .toList()),
+        "the peaks of the ended requests that ran; rel-rr-3 never ran a step");
+    // twenty requests ended that learned to hold 6000 MB: its memory admits two
+    ended(20, 6000);
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsAtOnce", equalTo(2));
+    // twenty more that hold about 3.5 GB: three again; the older ones aged out of the newest 20
+    ended(20, 3500);
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsAtOnce", equalTo(3));
+  }
+
+  /** Sets the peak {@code mb} the live request {@code key} learned (qits-3950). */
+  private static void peak(String key, int mb) {
+    QuarkusTransaction.requiringNew()
+        .run(() -> WorkVolume.update("peakReleaseMemory = ?1 where workKey = ?2", mb, key));
+  }
+
+  /** {@code count} release requests ended just now, each with the peak {@code mb}. */
+  private static void ended(int count, int mb) {
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              java.time.Instant now = java.time.Instant.now();
+              for (int i = 0; i < count; i++) {
+                ReleaseRequestPeak row = new ReleaseRequestPeak();
+                row.ownerApp = "dev-qits-release";
+                row.workKey = "rel-ended-" + UUID.randomUUID();
+                row.targetId = UUID.randomUUID();
+                row.peakReleaseMemory = mb;
+                row.purgedAt = now.plusMillis(i);
+                row.persist();
+              }
+            });
   }
 
   /**

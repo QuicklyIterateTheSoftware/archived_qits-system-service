@@ -108,6 +108,16 @@ record SuiteTargetsConfig(String idpUrl, String clientId, String secret) impleme
       }
 
       @Override
+      public int estimateRequests() {
+        return 20;
+      }
+
+      @Override
+      public int estimatePercentile() {
+        return 75;
+      }
+
+      @Override
       public java.time.Duration preparerCheck() {
         return java.time.Duration.ofSeconds(30);
       }

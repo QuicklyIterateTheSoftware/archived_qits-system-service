@@ -5,6 +5,7 @@ import eu.wohlben.qits.system.targets.control.SlotAllocator.Memory;
 import eu.wohlben.qits.system.targets.control.SlotAllocator.Request;
 import eu.wohlben.qits.system.targets.control.SlotAllocator.TargetSlots;
 import eu.wohlben.qits.system.targets.entity.Lease;
+import eu.wohlben.qits.system.targets.entity.ReleaseRequestPeak;
 import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.SlotType;
 import eu.wohlben.qits.system.targets.entity.Target;
@@ -967,20 +968,30 @@ public class TargetAllocation {
   }
 
   /**
-   * What a release request is expected to hold at its biggest step (qits-3958, qits-4005): the
-   * median of the learned peaks of every live release volume (not purged, not lost), else {@code
-   * release.image-build-memory}. Inside the caller's transaction.
+   * What a release request is expected to hold at its biggest step (qits-3958, qits-4005,
+   * qits-4016): the {@code release.estimate-percentile} of the peaks of the newest {@code
+   * release.estimate-requests} release requests that ended, fleet-wide ({@link
+   * ReleaseRequestPeak}); a request missing from that count, as too few have ended yet, counts at
+   * {@code release.image-build-memory}. Not the live volumes: one heavy request that runs does not
+   * move how many requests every target is given. Inside the caller's transaction.
    */
   int requestEstimateInTransaction() {
-    List<Integer> peaks = new ArrayList<>();
-    for (WorkVolume volume :
-        WorkVolume.<WorkVolume>list("purgeRequestedAt is null and lostAt is null")) {
-      if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
-        peaks.add(volume.peakReleaseMemory);
-      }
-    }
+    int count = Math.max(1, config.release().estimateRequests());
+    int idle = poolHoldAt(0);
+    List<Integer> peaks =
+        ReleaseRequestPeak.<ReleaseRequestPeak>find(
+                "peakReleaseMemory > ?1 order by purgedAt desc, workKey", idle)
+            .page(0, count)
+            .list()
+            .stream()
+            .map(r -> r.peakReleaseMemory)
+            .toList();
     return SlotAllocator.requestEstimate(
-        peaks, poolHoldAt(0), config.release().imageBuildMemory());
+        peaks,
+        idle,
+        config.release().imageBuildMemory(),
+        count,
+        config.release().estimatePercentile());
   }
 
   /**

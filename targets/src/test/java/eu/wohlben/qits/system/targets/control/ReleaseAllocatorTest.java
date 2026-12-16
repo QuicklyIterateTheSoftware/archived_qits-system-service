@@ -1248,9 +1248,64 @@ class ReleaseAllocatorTest {
     assertTrue(
         SlotAllocator.takesAnotherRequest(32000, IDLE_24, List.of(1000, 1000, 1000), 1000, null),
         "an unknown width does not bound it");
-    // A request that has not run a step is sized by the median of those that did.
-    assertEquals(4000, SlotAllocator.requestEstimate(List.of(128, 0), 128, 4000));
-    assertEquals(1500, SlotAllocator.requestEstimate(List.of(900, 1500, 6000, 128), 128, 4000));
+    // A request is sized by a high percentile of those that ended (qits-4016).
+    assertEquals(4000, SlotAllocator.requestEstimate(List.of(128, 0), 128, 4000, 4, 75));
+    assertEquals(1500, SlotAllocator.requestEstimate(List.of(900, 1500, 6000, 128), 128, 4000, 3, 50));
+  }
+
+  /**
+   * qits-4016: a release request is sized by the 75th percentile of the peaks of the newest ended
+   * requests, fleet-wide; while too few have ended, each missing one counts at the declared figure.
+   * Live requests are not in it, so one heavy request that runs moves nothing.
+   */
+  @Test
+  void aRequestIsSizedByAHighPercentileOfTheNewestEndedRequests() {
+    // no history: the declared image-build memory
+    assertEquals(4000, SlotAllocator.requestEstimate(List.of(), 128, 4000, 20, 75));
+    // idle peaks (a request that ran nothing) are no history
+    assertEquals(4000, SlotAllocator.requestEstimate(List.of(128, 100, 0), 128, 4000, 20, 75));
+    // a few ended: the rest of the 20 still count at 4000
+    assertEquals(4000, SlotAllocator.requestEstimate(List.of(1000, 1500, 2000), 128, 4000, 20, 75));
+    // 20 ended (above an idle hold of 50): nearest rank, the 15th of 20
+    List<Integer> twenty = new java.util.ArrayList<>();
+    for (int i = 1; i <= 20; i++) {
+      twenty.add(i * 100);
+    }
+    assertEquals(1500, SlotAllocator.requestEstimate(twenty, 50, 4000, 20, 75));
+    // only the newest 20 count (newest first): an old heavy one has aged out
+    List<Integer> withOld = new java.util.ArrayList<>(twenty);
+    withOld.add(60000);
+    assertEquals(1500, SlotAllocator.requestEstimate(withOld, 50, 4000, 20, 75));
+    // one heavy request that ended moves it by one rank, not to its own figure
+    List<Integer> heavy = new java.util.ArrayList<>(twenty.reversed().subList(0, 19));
+    heavy.add(0, 12000);
+    assertEquals(1600, SlotAllocator.requestEstimate(heavy, 50, 4000, 20, 75));
+    // percentiles at the ends
+    assertEquals(100, SlotAllocator.requestEstimate(twenty, 50, 4000, 20, 1));
+    assertEquals(2000, SlotAllocator.requestEstimate(twenty, 50, 4000, 20, 100));
+  }
+
+  /**
+   * qits-4016: qits-laptop (12 cores, 13000 MB) with the peaks of the 20 requests that ended last on
+   * 2026-12-16 (most of them an image build held at its declared 4000 or 6000 MB on the shared
+   * builder) is given 2 requests at once; once image builds hold their learned figure in the
+   * request's container (qits-4015), 3.
+   */
+  @Test
+  void theLaptopIsGivenAtLeastTwoRequestsWithTodaysPeaks() {
+    List<Integer> today =
+        List.of(
+            1792, 4000, 6000, 4000, 6000, 6000, 4000, 6000, 6000, 4000, 6000, 4000, 6000, 6000,
+            6000, 4000, 6000, 6000, 4000, 4000);
+    int estimate = SlotAllocator.requestEstimate(today, 128, 4000, 20, 75);
+    assertEquals(6000, estimate);
+    assertEquals(2, SlotAllocator.buildsAtOnce(13000, 12, estimate, 4));
+    List<Integer> learned =
+        List.of(
+            1792, 2400, 3100, 2900, 3800, 1400, 4100, 2200, 3300, 2600, 4300, 1800, 3500, 2900,
+            3000, 2500, 3900, 4200, 2700, 3600);
+    estimate = SlotAllocator.requestEstimate(learned, 128, 4000, 20, 75);
+    assertEquals(3, SlotAllocator.buildsAtOnce(13000, 12, estimate, 4));
   }
 
   /**
@@ -1261,7 +1316,7 @@ class ReleaseAllocatorTest {
   @Test
   void aNodeBuildsAsManyRequestsAtOnceAsItsMemoryAndCoresHold() {
     // learned peaks of 3-4 GB: their median sizes a request
-    int estimate = SlotAllocator.requestEstimate(List.of(3200, 3500, 3900, 128), 128, 4000);
+    int estimate = SlotAllocator.requestEstimate(List.of(3200, 3500, 3900, 128), 128, 4000, 3, 50);
     assertEquals(3500, estimate);
     assertEquals(3, SlotAllocator.buildsAtOnce(13000, 12, estimate, 4), "qits-laptop");
     assertEquals(3, SlotAllocator.buildsAtOnce(20000, 12, estimate, 4), "ws-proof: by its cores");
