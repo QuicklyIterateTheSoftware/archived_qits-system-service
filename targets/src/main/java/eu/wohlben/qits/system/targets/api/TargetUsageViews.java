@@ -126,9 +126,7 @@ public class TargetUsageViews {
         sample == null
             ? new Bytes(null, null)
             : new Bytes(sample.diskUsedBytes(), sample.diskTotalBytes()),
-        TargetViews.ReleaseMemory.of(
-            target.maxReleaseMemory,
-            target.maxReleaseMemory == null ? 0 : allocation.releaseUsed(target.id)),
+        TargetViews.ReleaseMemory.of(target, allocation),
         new Leases(
             counts.running().getOrDefault(target.id, 0),
             counts.queued().getOrDefault(target.id, 0)),

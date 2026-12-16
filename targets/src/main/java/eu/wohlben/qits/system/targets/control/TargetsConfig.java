@@ -141,6 +141,13 @@ public interface TargetsConfig {
     int imageBuildMemory();
 
     /**
+     * The CPU cores one release request's build is counted to use (qits-4005): a node is given at
+     * most its cores over this many requests at once, and its release memory may lower that.
+     */
+    @io.smallrye.config.WithDefault("4")
+    int coresPerBuild();
+
+    /**
      * How many commands one release preparer runs at once (qits-3601); one at a time for each
      * request all the same.
      */

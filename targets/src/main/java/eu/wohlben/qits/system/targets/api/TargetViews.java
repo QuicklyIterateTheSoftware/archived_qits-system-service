@@ -327,10 +327,24 @@ public class TargetViews {
                   "The MB its GRANTED, RUNNING and ENDING RELEASE and IMAGE_BUILD leases hold: each"
                       + " the larger of its MB and its container's memory limit (qits-3950)")
           int used,
-      @Schema(description = "total less used, never below 0") int free) {
+      @Schema(description = "total less used, never below 0") int free,
+      @Schema(
+              description =
+                  "How many release requests the target is given at once (qits-4005): as many as"
+                      + " it builds at once, its total over the median learned request peak (else"
+                      + " release.image-build-memory), at most its CPU cores over"
+                      + " release.cores-per-build, at least 1")
+          int requestsAtOnce) {
 
-    static ReleaseMemory of(Integer total, int used) {
-      return total == null ? null : new ReleaseMemory(total, used, Math.max(0, total - used));
+    /** {@code target}'s release memory as placement reads it; null when it offers none. */
+    static ReleaseMemory of(Target target, TargetAllocation allocation) {
+      if (target.maxReleaseMemory == null) {
+        return null;
+      }
+      int total = target.maxReleaseMemory;
+      int used = allocation.releaseUsed(target.id);
+      return new ReleaseMemory(
+          total, used, Math.max(0, total - used), allocation.requestsAtOnce(target));
     }
   }
 
@@ -684,9 +698,7 @@ public class TargetViews {
         target.artifactsMirror,
         target.imageMirror,
         mirrorResets(target),
-        ReleaseMemory.of(
-            target.maxReleaseMemory,
-            target.maxReleaseMemory == null ? 0 : allocation.releaseUsed(target.id)),
+        ReleaseMemory.of(target, allocation),
         UnstartedLease.of(target));
   }
 

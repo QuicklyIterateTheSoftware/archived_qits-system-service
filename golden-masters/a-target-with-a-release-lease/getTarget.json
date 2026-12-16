@@ -88,7 +88,8 @@
   "releaseMemory": {
     "total": 8000,
     "used": 4000,
-    "free": 4000
+    "free": 4000,
+    "requestsAtOnce": 2
   },
   "unstartedLease": null
 }

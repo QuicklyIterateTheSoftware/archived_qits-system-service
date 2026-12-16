@@ -696,9 +696,9 @@
         },
         {
           "type" : "eu.wohlben.qits.system.targets.api.TargetViews$ReleaseMemory",
-          "kind" : "via",
-          "via" : "eu.wohlben.qits.system.targets.api.TargetViews$TargetDto",
-          "site" : "TargetDto.releaseMemory()"
+          "kind" : "factory",
+          "via" : null,
+          "site" : "ReleaseMemory.of(Target, TargetAllocation)"
         },
         {
           "type" : "eu.wohlben.qits.system.targets.api.TargetViews$ReleasePreparerDto",

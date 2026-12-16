@@ -229,7 +229,8 @@ class ReleaseLeasesTest {
         .statusCode(200)
         .body("releaseMemory.total", equalTo(8000))
         .body("releaseMemory.used", equalTo(0))
-        .body("releaseMemory.free", equalTo(8000));
+        .body("releaseMemory.free", equalTo(8000))
+        .body("releaseMemory.requestsAtOnce", equalTo(2));
     assertEquals(8000, TargetRows.reloadTarget(target).maxReleaseMemory);
     offer(target, "null").then().statusCode(200).body("releaseMemory", nullValue());
     assertNull(TargetRows.reloadTarget(target).maxReleaseMemory);
@@ -424,15 +425,16 @@ class ReleaseLeasesTest {
     }
     hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
     service("dev-qits-release").delete(VOLUMES + "/rel-rr-a").then().statusCode(202);
-    // Every core busy: no request is taken, though one would fit.
-    assertTrue(targets.recordCpu(lab, 4, 4.0), "busy now");
+    // Every core busy: no request is taken, though one would fit. (32 cores build eight at once,
+    // qits-4005, so the cores bound nothing else here.)
+    assertTrue(targets.recordCpu(lab, 32, 32.0), "busy now");
     hold("rel-rr-i").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
-    assertTrue(targets.recordCpu(lab, 4, 1.5), "free again");
-    assertFalse(targets.recordCpu(lab, 4, 1.0), "still free");
+    assertTrue(targets.recordCpu(lab, 32, 1.5), "free again");
+    assertFalse(targets.recordCpu(lab, 32, 1.0), "still free");
     hold("rel-rr-i").then().statusCode(201);
   }
 
-  /** Sets the builds {@code target}'s builder runs at once, as its runner reports them. */
+  /** Sets the builds {@code target}'s shared builder runs at once, as its runner reports them. */
   private static void width(UUID target, int builds) {
     QuarkusTransaction.requiringNew()
         .run(
@@ -443,19 +445,38 @@ class ReleaseLeasesTest {
                     .builderConcurrentBuilds = builds);
   }
 
+  /** Sets {@code target}'s CPU cores, idle, as its runner reports them (qits-3958). */
+  private static void cores(UUID target, int cores) {
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              var row =
+                  eu.wohlben.qits.system.targets.entity.Target.<eu.wohlben.qits.system.targets.entity
+                          .Target>
+                      findById(target);
+              row.cpuCount = cores;
+              row.cpuLoad = 0.5;
+            });
+  }
+
   /**
    * qits-3977, owner ruling 2026-12-16: "if it can only run one build, it should only prep one
-   * build". The night of 2026-12-16 the workstation was offline and qits-laptop (13000 MB, a builder
-   * that runs one build) took all five requests that arrived. A node is given only as many requests
-   * as its builder runs at once, however small they learned to be; the rest wait unprovisioned in
-   * the one queue (no volume), and go to the first node that frees or comes online.
+   * build". The night of 2026-12-16 the workstation was offline and qits-laptop took all five
+   * requests that arrived. A node is given only as many requests as it builds at once, however
+   * small they learned to be; the rest wait unprovisioned in the one queue (no volume), and go to
+   * the first node that frees or comes online. qits-4005: since each request builds its images in
+   * its own container (qits-3959), what it builds at once is its cores over {@code
+   * release.cores-per-build} (4) and its release memory over a request's learned peak, never its
+   * shared builder's width.
    */
   @Test
   void aNodeIsGivenOnlyAsManyRequestsAsItBuildsAtOnceAndANodeThatComesOnlineTakesTheRest()
       throws Exception {
     UUID laptop = connectedLab();
     offer(laptop, "13000").then().statusCode(200);
-    width(laptop, 1);
+    // four cores build one request at once; a builder of three does not raise it
+    cores(laptop, 4);
+    width(laptop, 3);
     // the workstation is declared but offline
     UUID workstation = UUID.randomUUID();
     TargetRows.target(workstation, "workstation", 6, "client-workstation", false);
@@ -480,7 +501,9 @@ class ReleaseLeasesTest {
       second.await(Ack.class);
       second.await(Estate.class);
       offer(workstation, "32000").then().statusCode(200);
-      width(workstation, 3);
+      // twelve cores build three at once; a builder of one does not lower it
+      cores(workstation, 12);
+      width(workstation, 1);
       for (String key : List.of("rel-rr-2", "rel-rr-3", "rel-rr-4")) {
         hold(key).then().statusCode(201).body("targetId", equalTo(workstation.toString()));
       }
@@ -494,6 +517,48 @@ class ReleaseLeasesTest {
       }
     } finally {
       second.close();
+    }
+  }
+
+  /**
+   * qits-4005: qits-laptop (12 cores, 13000 MB, a shared builder of one build) sat at 10-15% CPU
+   * with one request. Its requests learned peaks of 3-4 GB, so it builds three at once: the target
+   * view shows that, and it is given three requests, not one. The count never exceeds what its
+   * release memory admits.
+   */
+  @Test
+  void theLaptopIsGivenTheThreeRequestsItsMemoryAndCoresBuildAtOnce() throws Exception {
+    UUID laptop = connectedLab();
+    offer(laptop, "13000").then().statusCode(200);
+    cores(laptop, 12);
+    width(laptop, 1);
+    // no request has learned a peak yet: the declared image-build memory, 4000 MB, sizes them
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsAtOnce", equalTo(3));
+    hold("rel-rr-1").then().statusCode(201);
+    hold("rel-rr-2").then().statusCode(201);
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              WorkVolume.update("peakReleaseMemory = 3000 where workKey = 'rel-rr-1'");
+              WorkVolume.update("peakReleaseMemory = 4000 where workKey = 'rel-rr-2'");
+            });
+    // the median learned peak, 4000 of {3000, 4000}: 13000 over it is 3; 12 cores over 4 is 3
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsAtOnce", equalTo(3));
+    admin().get(TARGETS + "/usage").then().statusCode(200)
+        .body("targets[0].releaseMemory.requestsAtOnce", equalTo(3));
+    hold("rel-rr-3").then().statusCode(201).body("targetId", equalTo(laptop.toString()));
+    hold("rel-rr-4").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // its steps learned to hold 6000 MB: its memory admits two, so it is given no third
+    service("dev-qits-release").delete(VOLUMES + "/rel-rr-3").then().statusCode(202);
+    QuarkusTransaction.requiringNew()
+        .run(() -> WorkVolume.update("peakReleaseMemory = 6000 where workKey like 'rel-rr-%'"));
+    admin().get(TARGETS + "/" + laptop).then().statusCode(200)
+        .body("releaseMemory.requestsAtOnce", equalTo(2));
+    hold("rel-rr-4").then().statusCode(409).body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    for (String key : List.of("rel-rr-1", "rel-rr-2")) {
+      service("dev-qits-release").delete(VOLUMES + "/" + key).then().statusCode(202);
     }
   }
 

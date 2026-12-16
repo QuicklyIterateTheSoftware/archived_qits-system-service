@@ -1252,4 +1252,46 @@ class ReleaseAllocatorTest {
     assertEquals(4000, SlotAllocator.requestEstimate(List.of(128, 0), 128, 4000));
     assertEquals(1500, SlotAllocator.requestEstimate(List.of(900, 1500, 6000, 128), 128, 4000));
   }
+
+  /**
+   * qits-4005: a node builds as many requests at once as its release memory holds of a request's
+   * learned peak and its cores hold of a build's cores (4), at least 1. Not its shared builder's
+   * width: since qits-3959 each request builds its images in its own container.
+   */
+  @Test
+  void aNodeBuildsAsManyRequestsAtOnceAsItsMemoryAndCoresHold() {
+    // learned peaks of 3-4 GB: their median sizes a request
+    int estimate = SlotAllocator.requestEstimate(List.of(3200, 3500, 3900, 128), 128, 4000);
+    assertEquals(3500, estimate);
+    assertEquals(3, SlotAllocator.buildsAtOnce(13000, 12, estimate, 4), "qits-laptop");
+    assertEquals(3, SlotAllocator.buildsAtOnce(20000, 12, estimate, 4), "ws-proof: by its cores");
+    assertEquals(6, SlotAllocator.buildsAtOnce(32000, 24, estimate, 4), "workstation: by its cores");
+    assertEquals(1, SlotAllocator.buildsAtOnce(32000, 1, estimate, 4), "one core builds one");
+    assertEquals(1, SlotAllocator.buildsAtOnce(2000, 12, estimate, 4), "a small pool still one");
+    assertEquals(0, SlotAllocator.buildsAtOnce(0, 12, estimate, 4), "no pool, nothing");
+    assertEquals(9, SlotAllocator.buildsAtOnce(32000, null, estimate, 4), "cores not reported");
+    assertEquals(9, SlotAllocator.buildsAtOnce(32000, 24, estimate, 0), "no core figure");
+    assertEquals(13000, SlotAllocator.buildsAtOnce(13000, null, 0, 4), "no estimate: 1 MB each");
+    // never more than memory admits, however many cores
+    for (int pool : List.of(1000, 4000, 13000, 20000, 32000, 100000)) {
+      for (int cores : List.of(1, 4, 12, 24, 128)) {
+        for (int each : List.of(1000, 3500, 6000, 9000)) {
+          int builds = SlotAllocator.buildsAtOnce(pool, cores, each, 4);
+          assertTrue(builds >= 1, "at least one");
+          assertTrue(
+              builds == 1 || (long) builds * each <= pool,
+              builds + " × " + each + " MB fit " + pool + " MB");
+          assertTrue(builds == 1 || builds <= cores / 4, builds + " builds on " + cores + " cores");
+        }
+      }
+    }
+    // the count bounds what the node is given, however small its requests learned to be
+    int laptop = SlotAllocator.buildsAtOnce(13000, 12, estimate, 4);
+    SlotAllocator.Cpu laptopCpu = new SlotAllocator.Cpu(12, 0.5);
+    assertTrue(
+        SlotAllocator.takesAnotherRequest(13000, laptopCpu, List.of(1000, 1000), 1000, laptop));
+    assertFalse(
+        SlotAllocator.takesAnotherRequest(
+            13000, laptopCpu, List.of(1000, 1000, 1000), 1000, laptop));
+  }
 }

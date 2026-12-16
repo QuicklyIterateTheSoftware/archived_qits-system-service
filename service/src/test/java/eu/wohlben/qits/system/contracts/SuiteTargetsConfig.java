@@ -103,6 +103,11 @@ record SuiteTargetsConfig(String idpUrl, String clientId, String secret) impleme
       }
 
       @Override
+      public int coresPerBuild() {
+        return 4;
+      }
+
+      @Override
       public java.time.Duration preparerCheck() {
         return java.time.Duration.ofSeconds(30);
       }

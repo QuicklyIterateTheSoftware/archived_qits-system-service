@@ -940,10 +940,7 @@ public class TargetAllocation {
         Target.<Target>listAll().stream().filter(t -> !excluded.contains(t.id)).toList();
     Map<UUID, List<WorkVolume>> volumes = provisionedVolumesInTransaction();
     int idle = poolHoldAt(0);
-    List<Integer> peaks = new ArrayList<>();
-    volumes.values().forEach(on -> on.forEach(v -> peaks.add(v.peakReleaseMemory)));
-    int estimate =
-        SlotAllocator.requestEstimate(peaks, idle, config.release().imageBuildMemory());
+    int estimate = requestEstimateInTransaction();
     // qits-3958: a target that has no room for one more request is bounded at what it holds; the
     // others are not bounded.
     Map<UUID, Integer> provisioned = new HashMap<>();
@@ -954,18 +951,58 @@ public class TargetAllocation {
         held.add(volume.peakReleaseMemory > idle ? volume.peakReleaseMemory : estimate);
       }
       provisioned.put(row.id, held.size());
-      // qits-3977: never more requests than its builder runs at once.
+      // qits-3977: never more requests than it builds at once; qits-4005: by memory and cores, not
+      // the shared builder's width.
       if (!SlotAllocator.takesAnotherRequest(
           row.maxReleaseMemory == null ? 0 : row.maxReleaseMemory,
           SlotAllocator.Cpu.of(row.cpuCount, row.cpuLoad),
           held,
           estimate,
-          row.builderConcurrentBuilds)) {
+          requestsAtOnce(row, estimate))) {
         concurrency.put(row.id, held.size());
       }
     }
     return SlotAllocator.volumeTarget(
         slotsInTransaction(rows), pendingReleaseInTransaction(), provisioned, concurrency);
+  }
+
+  /**
+   * What a release request is expected to hold at its biggest step (qits-3958, qits-4005): the
+   * median of the learned peaks of every live release volume (not purged, not lost), else {@code
+   * release.image-build-memory}. Inside the caller's transaction.
+   */
+  int requestEstimateInTransaction() {
+    List<Integer> peaks = new ArrayList<>();
+    for (WorkVolume volume :
+        WorkVolume.<WorkVolume>list("purgeRequestedAt is null and lostAt is null")) {
+      if (volume.workKey != null && volume.workKey.startsWith(Leases.RELEASE_WORK_KEY_PREFIX)) {
+        peaks.add(volume.peakReleaseMemory);
+      }
+    }
+    return SlotAllocator.requestEstimate(
+        peaks, poolHoldAt(0), config.release().imageBuildMemory());
+  }
+
+  /**
+   * How many release requests {@code target} is given at once (qits-4005, {@link
+   * SlotAllocator#buildsAtOnce}): its release memory over {@code estimate}, at most its cores over
+   * {@code release.cores-per-build}, at least 1; 0 when it offers no release memory.
+   */
+  int requestsAtOnce(Target target, int estimate) {
+    return SlotAllocator.buildsAtOnce(
+        target.maxReleaseMemory == null ? 0 : target.maxReleaseMemory,
+        target.cpuCount,
+        estimate,
+        config.release().coresPerBuild());
+  }
+
+  /**
+   * {@link #requestsAtOnce(Target, int)} now, in its own transaction: the target view's {@code
+   * releaseMemory.requestsAtOnce}, the same figure placement bounds a target by.
+   */
+  public int requestsAtOnce(Target target) {
+    return QuarkusTransaction.requiringNew()
+        .call(() -> requestsAtOnce(target, requestEstimateInTransaction()));
   }
 
   /**

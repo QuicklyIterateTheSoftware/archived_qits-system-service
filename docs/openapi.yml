@@ -1595,6 +1595,13 @@ components:
           type: integer
           format: int32
           description: "total less used, never below 0"
+        requestsAtOnce:
+          type: integer
+          format: int32
+          description: "How many release requests the target is given at once (qits-4005):\
+            \ as many as it builds at once, its total over the median learned request\
+            \ peak (else release.image-build-memory), at most its CPU cores over release.cores-per-build,\
+            \ at least 1"
     TargetSignIn:
       type: object
       properties:
@@ -4564,4 +4571,4 @@ paths:
         - qits:system
 info:
   title: qits-platform-system API
-  version: 2026.1216.25358
+  version: 2026.1216.130047

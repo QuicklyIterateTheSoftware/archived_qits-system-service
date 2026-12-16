@@ -1286,7 +1286,8 @@ public final class SlotAllocator {
   public static boolean takesAnotherRequest(
       int poolMb, Cpu cpu, List<Integer> held, int estimate, Integer builds) {
     // qits-3977, owner ruling: a node that runs one build at once is given one request, one that
-    // runs six is given six. Memory and CPUs may only lower that, never raise it.
+    // runs six is given six. Memory and CPUs may only lower that, never raise it. qits-4005: builds
+    // is buildsAtOnce, not the shared builder's width.
     if (builds != null && builds > 0 && held.size() >= builds) {
       return false;
     }
@@ -1294,8 +1295,28 @@ public final class SlotAllocator {
   }
 
   /**
-   * {@link #takesAnotherRequest(int, Cpu, List, int, Integer)} on a node whose builder width is not
-   * known (a runner that reports none): memory and CPUs alone bound it.
+   * How many release requests a node builds at once, so how many it is given (qits-4005). Since
+   * qits-3959 each request builds its images in its own container, so the shared builder's width
+   * does not bound this: memory and cores do. It is {@code poolMb} over {@code estimateMb} (a
+   * request's biggest step, {@link #requestEstimate}), bounded by {@code cores} over {@code
+   * coresPerBuild}, and at least 1. 0 when the node offers no release memory. Cores not reported
+   * (null or not positive) or a {@code coresPerBuild} not positive do not bound it.
+   */
+  public static int buildsAtOnce(int poolMb, Integer cores, int estimateMb, int coresPerBuild) {
+    if (poolMb <= 0) {
+      return 0;
+    }
+    int byMemory = poolMb / Math.max(1, estimateMb);
+    int byCores =
+        cores == null || cores <= 0 || coresPerBuild <= 0
+            ? Integer.MAX_VALUE
+            : cores / coresPerBuild;
+    return Math.max(1, Math.min(byMemory, byCores));
+  }
+
+  /**
+   * {@link #takesAnotherRequest(int, Cpu, List, int, Integer)} with no count: memory and CPUs alone
+   * bound it.
    */
   public static boolean takesAnotherRequest(
       int poolMb, Cpu cpu, List<Integer> held, int estimate) {

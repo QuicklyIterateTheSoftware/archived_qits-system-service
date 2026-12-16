@@ -146,11 +146,14 @@ MB are off (`morePoolFree`), so a burst spreads over every release target by its
 requests (volumes a live lease mounts, or held under `release.provision-grace`, 10m, ago and never
 mounted; never purged ones) as it runs at once (qits-3958, `SlotAllocator.takesAnotherRequest`): while
 its CPUs are not all busy and its requests fit its release memory, each at its volume's
-`peakReleaseMemory`, one with no step run yet (and the new one) at the median of those that did, else
-`release.image-build-memory` (`requestEstimate`). No fixed count: as steps learn to hold less, a target
-runs more. But never more requests than its builder runs at once (qits-3977, owner ruling: "if it can
-only run one build, it should only prep one build"): `builder_concurrent_builds` bounds it, and memory
-and CPUs only lower that (`takesAnotherRequest(..., builds)`); null (an older runner) does not bound it. When
+`peakReleaseMemory`, one with no step run yet (and the new one) at the median of the live release
+volumes' peaks, else `release.image-build-memory` (`requestEstimate`). And never more requests than it
+builds at once (qits-3977, owner ruling: "if it can only run one build, it should only prep one
+build"; qits-4005, `SlotAllocator.buildsAtOnce`): its release memory over that median, at most its
+cores over `release.cores-per-build` (4), at least 1. Not the shared builder's width
+(`builder_concurrent_builds`): since qits-3959 each request builds its images in its own container,
+so the builder bounds only the CI and IMAGE_BUILD builds that go through it. The target view's
+`releaseMemory.requestsAtOnce` shows the figure. When
 every target is full, `PUT /work-volumes/{key}` answers 409 `RELEASE_TARGETS_BUSY` and the caller
 asks again later. A hold may name the target (`?targetId=`, qits-3964): the new volume goes there whatever
 its load, so qits-release can move a request that waits on a full node; a target not available or
