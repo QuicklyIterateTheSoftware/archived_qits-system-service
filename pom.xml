@@ -64,14 +64,14 @@
              qits-db-core, qits-eventstream and the runner jars are the targets module's, below. The url is a
              property so the image build can point it at the address the builder container can
              actually reach — see docker/Dockerfile and .qits-maven-settings.xml. -->
-        <qits.auth-core.version>2026.1214.5827</qits.auth-core.version>
+        <qits.auth-core.version>2026.1216.92249</qits.auth-core.version>
         <qits.arch-rules.version>2026.1130.202517</qits.arch-rules.version>
         <!-- eu.wohlben.qits.id.Ids.newId(): the v7 id generator, qits-2910. -->
         <qits.id-core.version>2026.1130.221817</qits.id-core.version>
         <!-- CallerServerFilter/CallerClientFilter: jandex-indexed filters that record inbound
              X-Qits-Caller as the qits.caller span attribute and stamp it on outgoing REST-client
              calls. Also published by qits-integrations-quarkus. -->
-        <qits.http-core.version>2026.1214.5827</qits.http-core.version>
+        <qits.http-core.version>2026.1216.92249</qits.http-core.version>
         <!-- qits-telemetry-core (epic qits-428): the three OTLP/HTTP exporters as CDI beans whose
              header supplier carries the `qits` oidc client's current bearer, so spans, logs and
              metrics reach qits-observability at its edge host. Published by
@@ -83,7 +83,7 @@
              it rather than through a hand-assembled argv, the owner's ruling of 2026-11-13.
              Published by qits-containers-javalib; jboss-logging is its only runtime dependency, no
              Quarkus and no CDI, so it is native-image neutral. -->
-        <qits.containers-driver.version>2026.1211.103957</qits.containers-driver.version>
+        <qits.containers-driver.version>2026.1215.205453</qits.containers-driver.version>
         <!-- The user-story framework (test scope): TokenValidationBootstrapIT is a userflow, so a
              `mvn verify -DskipITs=false "-Dit.test=TokenValidationBootstrapIT"` also regenerates
              service/target/userstories/ — the story's documentation, network diagram included.
@@ -117,26 +117,26 @@
              plumbing) reaches this service through it. qits-containers-driver is a direct
              dependency of its own, pinned above; the exclusion does not keep it out and is not meant
              to. One version for both: they are released together from qits-runner-javalib. -->
-        <qits.eventstream.version>2026.1214.142102</qits.eventstream.version>
+        <qits.eventstream.version>2026.1216.94118</qits.eventstream.version>
         <qits.db-core.version>2026.1107.191249</qits.db-core.version>
-        <qits.runner.version>2026.1214.10112</qits.runner.version>
+        <qits.runner.version>2026.1215.205941</qits.runner.version>
         <!-- The qits-system-runner's own frames (qits-1481): SystemRunnerProtocol, SystemRunnerCodec
              and SystemRunnerBinary, whose VERSION is the runner image every target is pinned to.
              Published by qits-system-runner-daemon. -->
-        <qits.system-runner-protocol.version>2026.1215.223540</qits.system-runner-protocol.version>
+        <qits.system-runner-protocol.version>2026.1216.105333</qits.system-runner-protocol.version>
         <!-- THE LOGIN PROBE'S LAST-RESORT IMAGE (qits-1593): qits-workspace-daemon-protocol's
              WorkspaceImage carries the `qits/workspace` tag of the release that published it, so a
              brand-new target with no WORKSPACE or DESK lease yet can still be probed and sign in,
              rather than reporting UNKNOWN until its first lease. Same pin qits-projects-service
              carries for the refinement image, moved by qits-maintenance on maintenance/dependencies
              like any other internal pin; never by hand. -->
-        <qits.workspace-daemon-protocol.version>2026.1214.202035</qits.workspace-daemon-protocol.version>
+        <qits.workspace-daemon-protocol.version>2026.1216.31813</qits.workspace-daemon-protocol.version>
         <!-- THE NODE MIRROR'S IMAGE (qits-3010): qits-mirror-node-daemon's qits-mirror-node-image
              carries MirrorNodeImage.VERSION, the qits/qits-mirror-node tag of the release that
              published it, and every ack with nodeMirror on names that image unless a deployment
              overrides qits.system.targets.node-mirror-image. A first adoption, so this pin was set by
              hand; qits-maintenance moves it from here on, never by hand. -->
-        <qits.mirror-node-image.version>2026.1214.144514</qits.mirror-node-image.version>
+        <qits.mirror-node-image.version>2026.1215.20623</qits.mirror-node-image.version>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
@@ -155,7 +155,7 @@
              shared golden-master reader from qits-integrations-quarkus, and the recorded answers of
              the one provider this service calls, qits-idp (OIDC discovery and JWKS). Exact pins. -->
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
-        <qits.idp-golden-masters.version>2026.1211.202737</qits.idp-golden-masters.version>
+        <qits.idp-golden-masters.version>2026.1215.110042</qits.idp-golden-masters.version>
         <!-- qits-projects' recorded answers, for contracts/ProjectsConsumerPactTest (qits-2907). -->
         <qits.projects-golden-masters.version>2026.1209.200940</qits.projects-golden-masters.version>
         <!-- The provider half: each consumer's pact, published as a jar holding
@@ -173,10 +173,10 @@
         <qits.agents-service-pacts-qits-system-service.version>2026.1207.152427</qits.agents-service-pacts-qits-system-service.version>
         <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.134647</qits.platform-access-monorepo-pacts-qits-system-service.version>
         <qits.ci-service-pacts-qits-system-service.version>2026.1205.221140</qits.ci-service-pacts-qits-system-service.version>
-        <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1214.142624</qits.system-runner-daemon-pacts-qits-system-service.version>
-        <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1214.203250</qits.workspaces-goservice-pacts-qits-system-service.version>
+        <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1215.220309</qits.system-runner-daemon-pacts-qits-system-service.version>
+        <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1216.40727</qits.workspaces-goservice-pacts-qits-system-service.version>
         <qits.projects-goservice-pacts-qits-system-service.version>2026.1208.102232</qits.projects-goservice-pacts-qits-system-service.version>
-        <qits.release-service-pacts-qits-system-service.version>2026.1214.204401</qits.release-service-pacts-qits-system-service.version>
+        <qits.release-service-pacts-qits-system-service.version>2026.1216.30636</qits.release-service-pacts-qits-system-service.version>
 
         <compiler-plugin.version>3.15.0</compiler-plugin.version>
         <surefire-plugin.version>3.5.4</surefire-plugin.version>
@@ -197,11 +197,11 @@
         <!-- qits-ingress-core (qits-3260): TLS on 443 from the deployer's certificate, and the gate
              that takes over the private edge's credential checks. Off until the deployer hands
              over the certificate (tls: wildcard), decided at run time. -->
-        <qits.ingress-core.version>2026.1209.170101</qits.ingress-core.version>
+        <qits.ingress-core.version>2026.1216.92249</qits.ingress-core.version>
         <!-- qits-certificates-client (qits-3258): the public certificate held in memory, fetched
              from qits-certificates and served per handshake, so a new one needs no restart. Test
              scope: qits-certificates' golden masters, which its consumer pact is built from. -->
-        <qits.certificates-client.version>2026.1214.142000</qits.certificates-client.version>
+        <qits.certificates-client.version>2026.1216.95133</qits.certificates-client.version>
         <qits.certificates-golden-masters.version>2026.1211.95247</qits.certificates-golden-masters.version>
     </properties>
 
