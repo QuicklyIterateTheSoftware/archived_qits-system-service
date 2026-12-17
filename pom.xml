@@ -119,7 +119,7 @@
              to. One version for both: they are released together from qits-runner-javalib. -->
         <qits.eventstream.version>2026.1216.94118</qits.eventstream.version>
         <qits.db-core.version>2026.1107.191249</qits.db-core.version>
-        <qits.runner.version>2026.1215.205941</qits.runner.version>
+        <qits.runner.version>2026.1217.93051</qits.runner.version>
         <!-- The qits-system-runner's own frames (qits-1481): SystemRunnerProtocol, SystemRunnerCodec
              and SystemRunnerBinary, whose VERSION is the runner image every target is pinned to.
              Published by qits-system-runner-daemon. -->
@@ -130,13 +130,13 @@
              rather than reporting UNKNOWN until its first lease. Same pin qits-projects-service
              carries for the refinement image, moved by qits-maintenance on maintenance/dependencies
              like any other internal pin; never by hand. -->
-        <qits.workspace-daemon-protocol.version>2026.1216.31813</qits.workspace-daemon-protocol.version>
+        <qits.workspace-daemon-protocol.version>2026.1216.171628</qits.workspace-daemon-protocol.version>
         <!-- THE NODE MIRROR'S IMAGE (qits-3010): qits-mirror-node-daemon's qits-mirror-node-image
              carries MirrorNodeImage.VERSION, the qits/qits-mirror-node tag of the release that
              published it, and every ack with nodeMirror on names that image unless a deployment
              overrides qits.system.targets.node-mirror-image. A first adoption, so this pin was set by
              hand; qits-maintenance moves it from here on, never by hand. -->
-        <qits.mirror-node-image.version>2026.1215.20623</qits.mirror-node-image.version>
+        <qits.mirror-node-image.version>2026.1217.93235</qits.mirror-node-image.version>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
@@ -157,7 +157,7 @@
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
         <qits.idp-golden-masters.version>2026.1215.110042</qits.idp-golden-masters.version>
         <!-- qits-projects' recorded answers, for contracts/ProjectsConsumerPactTest (qits-2907). -->
-        <qits.projects-golden-masters.version>2026.1209.200940</qits.projects-golden-masters.version>
+        <qits.projects-golden-masters.version>2026.1216.140923</qits.projects-golden-masters.version>
         <!-- The provider half: each consumer's pact, published as a jar holding
              `pacts/<consumer>_qits-system-service.json` and verified by
              contracts/ConsumerPactVerificationTest. qits-landing-app is the first (its target
@@ -165,18 +165,18 @@
              qits jar, so qits-maintenance bumps it when the consumer releases a changed pact (its
              PomParser reads pins regardless of scope, and records this property as the line to
              edit). Named like every pact pin on the estate: the artifactId without its `qits-`. -->
-        <qits.landing-app-pacts-qits-system-service.version>2026.1212.93112</qits.landing-app-pacts-qits-system-service.version>
-        <qits.maintenance-service-pacts-qits-system-service.version>2026.1212.92420</qits.maintenance-service-pacts-qits-system-service.version>
+        <qits.landing-app-pacts-qits-system-service.version>2026.1217.101725</qits.landing-app-pacts-qits-system-service.version>
+        <qits.maintenance-service-pacts-qits-system-service.version>2026.1216.220434</qits.maintenance-service-pacts-qits-system-service.version>
         <qits.projects-service-pacts-qits-system-service.version>2026.1207.35144</qits.projects-service-pacts-qits-system-service.version>
         <qits.bootstrap-cli-pacts-qits-system-service.version>2026.1205.160033</qits.bootstrap-cli-pacts-qits-system-service.version>
         <qits.network-access-service-pacts-qits-system-service.version>2026.1110.181120</qits.network-access-service-pacts-qits-system-service.version>
         <qits.agents-service-pacts-qits-system-service.version>2026.1207.152427</qits.agents-service-pacts-qits-system-service.version>
-        <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1211.134647</qits.platform-access-monorepo-pacts-qits-system-service.version>
+        <qits.platform-access-monorepo-pacts-qits-system-service.version>2026.1217.94644</qits.platform-access-monorepo-pacts-qits-system-service.version>
         <qits.ci-service-pacts-qits-system-service.version>2026.1205.221140</qits.ci-service-pacts-qits-system-service.version>
         <qits.system-runner-daemon-pacts-qits-system-service.version>2026.1215.220309</qits.system-runner-daemon-pacts-qits-system-service.version>
         <qits.workspaces-goservice-pacts-qits-system-service.version>2026.1216.40727</qits.workspaces-goservice-pacts-qits-system-service.version>
         <qits.projects-goservice-pacts-qits-system-service.version>2026.1208.102232</qits.projects-goservice-pacts-qits-system-service.version>
-        <qits.release-service-pacts-qits-system-service.version>2026.1216.30636</qits.release-service-pacts-qits-system-service.version>
+        <qits.release-service-pacts-qits-system-service.version>2026.1216.225733</qits.release-service-pacts-qits-system-service.version>
 
         <compiler-plugin.version>3.15.0</compiler-plugin.version>
         <surefire-plugin.version>3.5.4</surefire-plugin.version>
