@@ -358,6 +358,7 @@ public class Leases {
                       throw leaseExists(ownerApp, request.ownerRef());
                     }
                     requireVolumeNotLost(ownerApp, request.workKey());
+                    requireVolumeTargetTakesIt(ownerApp, request.slotType(), request.workKey());
                     Lease lease = new Lease();
                     lease.id = Ids.newId();
                     lease.slotType = request.slotType();
@@ -412,6 +413,30 @@ public class Leases {
               + volume.lostDetail
               + "); purge it and hold it again before asking for its leases");
     }
+  }
+
+  /**
+   * Refuses a RELEASE lease of a request that counts on no target now (it waited at a gate, its
+   * container ended) when the target that holds its volume already holds as many requests as it
+   * builds at once (qits-4037). The owner moves the request, or purges the volume and holds it
+   * again to wait in the queue.
+   */
+  private void requireVolumeTargetTakesIt(String ownerApp, SlotType slotType, String workKey) {
+    if (slotType != SlotType.RELEASE
+        || workKey == null
+        || !workKey.startsWith(RELEASE_WORK_KEY_PREFIX)
+        || allocation.takesItsRequestInTransaction(ownerApp, workKey)) {
+      return;
+    }
+    WorkVolume volume = WorkVolume.findById(new WorkVolume.Key(ownerApp, workKey));
+    throw TargetRefusal.conflict(
+        TargetRefusal.RELEASE_TARGET_UNAVAILABLE,
+        "Target "
+            + volume.targetId
+            + " holds as many release requests as it builds at once, and the request of work volume "
+            + workKey
+            + " counts on it no longer; move it, or purge the volume and hold it again to wait for"
+            + " the next free place");
   }
 
   public List<Lease> list(Filter filter) {

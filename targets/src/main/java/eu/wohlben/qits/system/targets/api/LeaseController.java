@@ -191,7 +191,10 @@ public class LeaseController {
       responseCode = "409",
       description =
           "LEASE_EXISTS: a live lease for this ownerRef; WORK_VOLUME_LOST: the work's volume was"
-              + " lost with its offline target (qits-3962), so purge it and hold it again first")
+              + " lost with its offline target (qits-3962), so purge it and hold it again first;"
+              + " RELEASE_TARGET_UNAVAILABLE: a RELEASE lease of a request that counts on no target"
+              + " now (it waited at a gate) while the target of its volume holds as many requests as"
+              + " it builds at once (qits-4037), so move it, or purge the volume and hold it again")
   public Response create(CreateLeaseRequest request) {
     if (request == null) {
       throw TargetRefusal.badRequest("A lease needs a slotType, an ownerRef and a spec");

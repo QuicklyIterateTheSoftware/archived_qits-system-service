@@ -164,7 +164,10 @@ request that waits on a full node: the new volume goes there only while the targ
 request, the same check a new request is placed by (qits-4022,
 `TargetAllocation.takesAnotherRequestInTransaction`), and with `&force=true` (a person's move by name)
 whatever its load; a target not available, offering no release memory or, without force, at its bound
-answers 409 `RELEASE_TARGET_UNAVAILABLE`. Release runs go in order (qits-3950): a run is
+answers 409 `RELEASE_TARGET_UNAVAILABLE`. A request whose container ended at a gate counts on no
+target; when it resumes, its first RELEASE lease is refused with the same 409 while the target of its
+volume is at its bound (qits-4037, `TargetAllocation.takesItsRequestInTransaction`), so qits-release
+moves it or purges the volume and holds it again to wait in the queue. Release runs go in order (qits-3950): a run is
 one release request, the work of a `rel-` work key with a volume, and its order key is its priority
 (the highest of its live leases', the request's priority as qits-release sends it), then when its
 volume was held, then ask time. Every release-type ask of a run (its leases, growths and image

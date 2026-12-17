@@ -1981,7 +1981,10 @@ paths:
         "409":
           description: "LEASE_EXISTS: a live lease for this ownerRef; WORK_VOLUME_LOST:\
             \ the work's volume was lost with its offline target (qits-3962), so purge\
-            \ it and hold it again first"
+            \ it and hold it again first; RELEASE_TARGET_UNAVAILABLE: a RELEASE lease\
+            \ of a request that counts on no target now (it waited at a gate) while\
+            \ the target of its volume holds as many requests as it builds at once\
+            \ (qits-4037), so move it, or purge the volume and hold it again"
         "401":
           description: Not Authorized
       tags:
@@ -4594,4 +4597,4 @@ paths:
         - qits:system
 info:
   title: qits-platform-system API
-  version: 2026.1216.190933
+  version: 2026.1216.220537

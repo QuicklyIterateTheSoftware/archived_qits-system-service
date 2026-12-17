@@ -1021,6 +1021,30 @@ public class TargetAllocation {
   }
 
   /**
+   * Whether the request of {@code ownerApp}'s work volume {@code workKey} may run on the target that
+   * holds the volume (qits-4037): yes while it counts there already (a live lease mounts the volume,
+   * or it was held less than {@code release.provision-grace} ago), else only when that target takes
+   * one more request ({@link #takesAnotherRequestInTransaction}). A request that waited at a gate
+   * counts nowhere, so one that resumes onto a target that is full again is refused: it moves, or
+   * gives its volume back and waits in the queue. True for a key with no volume.
+   */
+  boolean takesItsRequestInTransaction(String ownerApp, String workKey) {
+    eu.wohlben.qits.system.targets.entity.WorkVolume volume =
+        eu.wohlben.qits.system.targets.entity.WorkVolume.findById(
+            new eu.wohlben.qits.system.targets.entity.WorkVolume.Key(ownerApp, workKey));
+    if (volume == null || volume.targetId == null) {
+      return true;
+    }
+    for (eu.wohlben.qits.system.targets.entity.WorkVolume counted :
+        provisionedVolumesInTransaction().getOrDefault(volume.targetId, List.of())) {
+      if (ownerApp.equals(counted.ownerApp) && workKey.equals(counted.workKey)) {
+        return true;
+      }
+    }
+    return takesAnotherRequestInTransaction(volume.targetId);
+  }
+
+  /**
    * Whether {@code targetId} takes one more release request now (qits-4022), inside the caller's
    * transaction: the check {@link #volumeTargetInTransaction} places a request by, over the same
    * provisioned volumes and estimate. A hold that names the target is bounded by it, so a request

@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.runner.protocol.Ack;
+import eu.wohlben.qits.system.targets.entity.Lease;
+import eu.wohlben.qits.system.targets.entity.LeaseState;
 import eu.wohlben.qits.system.targets.entity.Target;
 import eu.wohlben.qits.systemrunner.protocol.Estate;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -38,6 +40,8 @@ class NamedVolumeTargetTest {
   private static final long GIB = 1024L * 1024 * 1024;
 
   @Inject ContractBearers bearers;
+
+  @Inject eu.wohlben.qits.system.targets.control.WorkVolumes workVolumes;
 
   @TestHTTPResource("/")
   URI base;
@@ -244,5 +248,72 @@ class NamedVolumeTargetTest {
         .then()
         .statusCode(409)
         .body("code", equalTo("RELEASE_TARGET_UNAVAILABLE"));
+  }
+
+  /**
+   * qits-4037, the 2026-12-17 11:20 case: qlana-rr-56 waited at a gate on qits-laptop (one request
+   * at once) and counted there no longer, so qplam-rr-48 was given the place. When qlana-rr-56
+   * resumes, its lease is refused: the laptop never holds two. It moves to a node with a free
+   * place, or waits in the queue when none has one.
+   */
+  @Test
+  void aRequestThatResumesOntoItsFullNodeIsRefusedAndMovesOrWaits() {
+    admin().get("/system/api/targets/" + small).then().statusCode(200)
+        .body("releaseMemory.requestsAtOnce", equalTo(1));
+    holdOn("rel-lana-56", small).then().statusCode(201);
+    lease("rel-lana-56-c1", "rel-lana-56").then().statusCode(201);
+    // A second container of a request that counts is not refused.
+    lease("rel-lana-56-c2", "rel-lana-56").then().statusCode(201);
+    endLeases("rel-lana-56");
+    assertEquals(0, provisioned(small), "a request at a gate counts nowhere");
+    holdOn("rel-plam-48", small).then().statusCode(201);
+    lease("rel-plam-48-c1", "rel-plam-48").then().statusCode(201);
+    assertEquals(1, provisioned(small));
+
+    lease("rel-lana-56-c3", "rel-lana-56").then().statusCode(409)
+        .body("code", equalTo("RELEASE_TARGET_UNAVAILABLE"))
+        .body("message", containsString("counts on it no longer"));
+    assertEquals(1, provisioned(small), "the laptop never holds two");
+
+    // Every node full: it gives its volume back and waits in the queue.
+    for (String key : List.of("rel-ws-1", "rel-ws-2", "rel-ws-3")) {
+      holdOn(key, big).then().statusCode(201);
+    }
+    purge("rel-lana-56");
+    workVolumes.onVolumes(small, List.of()); // the laptop's runner removed it
+    release().put(VOLUMES + "/rel-lana-56").then().statusCode(409)
+        .body("code", equalTo("RELEASE_TARGETS_BUSY"));
+    // A place frees on big: the request that waits is held there, and runs.
+    purge("rel-ws-3");
+    release().put(VOLUMES + "/rel-lana-56").then().statusCode(201)
+        .body("targetId", equalTo(big.toString()));
+    lease("rel-lana-56-c4", "rel-lana-56").then().statusCode(201);
+    assertEquals(3, provisioned(big));
+    assertEquals(1, provisioned(small));
+  }
+
+  private static io.restassured.response.Response lease(String ownerRef, String workKey) {
+    return release()
+        .contentType("application/json")
+        .body(
+            "{\"slotType\":\"RELEASE\",\"ownerRef\":\""
+                + ownerRef
+                + "\",\"workKey\":\""
+                + workKey
+                + "\",\"releaseMemory\":0,\"spec\":{\"image\":\""
+                + ReleaseLeasesTest.RELEASE_IMAGE
+                + "\",\"user\":\"1001\"}}")
+        .post("/system/api/leases");
+  }
+
+  /** Ends every lease of {@code workKey}, as when its container ends at a gate. */
+  private static void endLeases(String workKey) {
+    QuarkusTransaction.requiringNew()
+        .run(
+            () -> {
+              for (Lease l : Lease.<Lease>list("workKey", workKey)) {
+                l.state = LeaseState.ENDED;
+              }
+            });
   }
 }
