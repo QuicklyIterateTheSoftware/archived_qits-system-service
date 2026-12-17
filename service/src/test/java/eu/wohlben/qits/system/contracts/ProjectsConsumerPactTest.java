@@ -16,8 +16,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The pact against qits-projects-service, {@code
- * pacts/qits-system-service_qits-projects-service.json} (qits-2907): the project listing {@link
+ * The pact against qits-projects-goservice, {@code
+ * pacts/qits-system-service_qits-projects-goservice.json} (qits-2907): the project listing {@link
  * HttpProjectListing} reads so a lease's {@code TargetLeaseChanged} names its project by slug. It
  * binds only each entry's {@code project.id} and {@code project.slug}, the same row
  * qits-deployments-service's egress grants read.
@@ -26,7 +26,7 @@ class ProjectsConsumerPactTest {
 
   static final String CONSUMER = IdpConsumerPactTest.CONSUMER;
 
-  static final GoldenMasters PROJECTS = GoldenMasters.of("qits-projects-service", "qits-projects");
+  static final GoldenMasters PROJECTS = GoldenMasters.of("qits-projects-goservice", "qits-projects");
 
   static final String TWO_PROJECTS = "two projects exist";
 

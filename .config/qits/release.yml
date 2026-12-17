@@ -23,12 +23,12 @@ contracts:
   # This repository's consumer pact against qits-idp (OIDC discovery and JWKS), flat in `pacts/`
   # as `qits-system-service_qits-idp-service.json`; `contracts/IdpConsumerPactTest` writes it.
   # And against qits-projects (qits-2907): the project listing a lease event's slug is read from,
-  # `qits-system-service_qits-projects-service.json`; `contracts/ProjectsConsumerPactTest` writes it.
+  # `qits-system-service_qits-projects-goservice.json`; `contracts/ProjectsConsumerPactTest` writes it.
   pacts:
     # qits-3258: qits-certificates-client's fetch (contracts/CertificatesPactTest).
     qits-certificates-service: { packages: [maven] }
     qits-idp-service: { packages: [maven] }
-    qits-projects-service: { packages: [maven] }
+    qits-projects-goservice: { packages: [maven] }
 # THE SITE IS SPELLED, AND IT NAMES THE COMPONENT. `true` derives it from the REPOSITORY name,
 # which would put the retired tier modifier in a storage id and then MOVE that id the day the
 # repository is renamed — a bundle's history stranded under a name nothing publishes to any

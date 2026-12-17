@@ -224,15 +224,6 @@
                  classpath. The pinned jar IS the source of the pact; nothing is copied into this
                  tree. -->
             <groupId>${project.groupId}</groupId>
-            <artifactId>qits-projects-service-pacts-qits-system-service</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- The consumer pacts ConsumerPactVerificationTest verifies: each jar carries one
-                 `pacts/<consumer>_qits-system-service.json`, and the test reads them off the
-                 classpath. The pinned jar IS the source of the pact; nothing is copied into this
-                 tree. -->
-            <groupId>${project.groupId}</groupId>
             <artifactId>qits-bootstrap-cli-pacts-qits-system-service</artifactId>
             <scope>test</scope>
         </dependency>
@@ -324,7 +315,7 @@
             <!-- qits-projects' recorded answers: the project listing a lease event's slug is read
                  from (qits-2907). Test scope: recordings, never code. -->
             <groupId>${project.groupId}</groupId>
-            <artifactId>qits-projects-golden-masters</artifactId>
+            <artifactId>qits-projects-goservice-golden-masters</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- ZONKY, FOR THE TARGETS MODULE'S STORE (qits-1481). Every @QuarkusTest here boots the
